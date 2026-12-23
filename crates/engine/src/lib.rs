@@ -20,6 +20,7 @@ pub mod blockedit;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod capped_read;
 pub mod cmd;
+pub mod collab;
 pub mod disk_stamp;
 pub mod doc_path;
 pub mod drawlock;
@@ -242,6 +243,8 @@ pub struct Session {
     /// ([`Session::input_object`]): a pick at exactly that point picks that object
     /// ([`Session::pick_object`]).
     pick_hint: Option<(Handle, Vec2)>,
+    /// The drawings being co-edited ([`collab`]).
+    rooms: Vec<collab::Room>,
 }
 
 impl Default for Session {
@@ -317,6 +320,7 @@ impl Session {
             bars_shown: Default::default(),
             bars_request: Default::default(),
             pick_hint: None,
+            rooms: Vec::new(),
         }
     }
 

@@ -318,6 +318,19 @@ struct PendingPick {
     then: PickDone,
 }
 
+/// Another person's pointer and selection in a shared drawing.
+#[derive(Clone, Debug)]
+pub struct PeerCursor {
+    /// The drawing's `uid`.
+    pub doc: u64,
+    /// The layout whose sheet they are on; empty on the Model tab.
+    pub layout: String,
+    pub at: cadcraft_geom::Vec2,
+    pub selected: Vec<cadcraft_doc::Handle>,
+    pub name: String,
+    pub color: Option<egui::Color32>,
+}
+
 pub struct CadApp {
     pub system_languages: Vec<String>,
     /// Whether the operating system shows animations, as the host reads it; `None` when the OS
@@ -339,6 +352,8 @@ pub struct CadApp {
     /// Disabled until an explicit same-origin web host registers a provider.
     pub file_providers: file_providers::Host,
     pub canvas: canvas::CanvasState,
+    /// Where the other people in a shared drawing are, drawn over it.
+    pub peer_cursors: Vec<PeerCursor>,
     /// Desktop HID status and navigation preferences; the web host supplies no HID backend.
     pub spacemouse: spacemouse::State,
     /// Calculator data shared by its floating and docked views; durable fields live in prefs.
@@ -519,6 +534,7 @@ impl CadApp {
             cmd: cmdline::CmdLine::default(),
             status: None,
             open_error: None,
+            peer_cursors: Vec::new(),
             opening: opening::Opening::default(),
             integrated_titlebar: false,
             title_bar: None,

@@ -1,0 +1,69 @@
+//! Files into rooms and back.
+
+use cadcraft_collab::Link;
+use cadcraft_headless::{Error, FileType, Limits, export, import, isolated, media_refs, open};
+
+const APARTMENT: &[u8] = include_bytes!("../../../examples/apartment.dxf");
+
+#[test]
+fn a_dxf_goes_into_a_room_and_comes_back_whole() {
+    let room = import(APARTMENT, &Limits::default()).expect("import");
+    assert_eq!(media_refs(&room.snapshot).expect("refs"), [room.media[0].0.clone()]);
+    let out = export(&room.snapshot, &room.media, FileType::Dxf, &Limits::default()).expect("export");
+    let before = cadcraft_io::read(APARTMENT, "a.dxf").expect("read");
+    let after = cadcraft_io::read(&out, "a.dxf").expect("read back");
+    // What a DXF does not hold exactly is not the room's doing.
+    let before = cadcraft_io::read(&cadcraft_io::write(&before, "a.dxf").expect("write"), "a.dxf").expect("read back");
+    assert!(before.model.len() > 50);
+    assert_eq!(before.model.len(), after.model.len());
+    assert_eq!(before.layers.len(), after.layers.len());
+    assert_eq!(before.blocks.len(), after.blocks.len());
+    assert!(before.model.iter().zip(after.model.iter()).all(|(a, b)| a.kind == b.kind && a.common.layer == b.common.layer));
+}
+
+#[test]
+fn an_edit_made_in_the_room_is_in_the_exported_file() {
+    let room = import(APARTMENT, &Limits::default()).expect("import");
+    let link = Link::new();
+    link.import(&room.snapshot).expect("import");
+    let mut s = cadcraft_engine::Session::empty();
+    s.collab_join(link.clone(), "Room").expect("join");
+    s.execute("circle", &serde_json::json!({"center": [1234.0, 567.0], "radius": 89.0})).expect("circle");
+    s.collab_sync();
+    let out = export(&link.snapshot().expect("snapshot"), &room.media, FileType::Dxf, &Limits::default()).expect("export");
+    let after = cadcraft_io::read(&out, "a.dxf").expect("read back");
+    let circles = after
+        .model
+        .iter()
+        .filter(|e| matches!(&e.kind, cadcraft_doc::EntityKind::Circle(c) if (c.radius - 89.0).abs() < 1e-9 && (c.center.x - 1234.0).abs() < 1e-9))
+        .count();
+    assert_eq!(circles, 1);
+}
+
+#[test]
+fn a_dwg_goes_into_a_room_and_comes_out_as_either() {
+    isolated();
+    let drawing = cadcraft_io::read(APARTMENT, "a.dxf").expect("read");
+    let dwg = cadcraft_io::write(&drawing, "a.dwg").expect("write a DWG");
+    let room = import(&dwg, &Limits::default()).expect("import");
+    for (as_type, name) in [(FileType::Dxf, "b.dxf"), (FileType::Dwg, "b.dwg")] {
+        let out = export(&room.snapshot, &room.media, as_type, &Limits::default()).expect("export");
+        assert_eq!(cadcraft_io::read(&out, name).expect("read back").model.len(), drawing.model.len());
+    }
+}
+
+#[test]
+fn what_is_not_a_drawing_or_too_large_is_refused() {
+    assert_eq!(import(b"%PDF-1.7", &Limits::default()).err(), Some(Error::UnknownFormat));
+    assert!(matches!(import(b"  0\nSECTION\n  2\nnonsense", &Limits::default()).err(), None | Some(Error::Read(_))));
+    let small = Limits { max_objects: 3, ..Limits::default() };
+    assert!(matches!(import(APARTMENT, &small).err(), Some(Error::TooBig(_))));
+    let small = Limits { max_input: 3, ..Limits::default() };
+    assert!(matches!(import(APARTMENT, &small).err(), Some(Error::TooBig(_))));
+}
+
+#[test]
+fn an_export_without_its_base_is_an_error() {
+    let room = import(APARTMENT, &Limits::default()).expect("import");
+    assert_eq!(open(&room.snapshot, &[]).err(), Some(Error::MissingMedia(vec![room.media[0].0.clone()])));
+}

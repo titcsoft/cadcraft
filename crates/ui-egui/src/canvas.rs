@@ -21,6 +21,7 @@ mod grid;
 mod grips;
 mod hover_details;
 mod list;
+mod peers;
 mod pick;
 mod press;
 mod viewport;
@@ -653,6 +654,7 @@ fn paint_pointer_overlay(frame: &mut CanvasPaint<'_>, paper_rect: Option<Rect>, 
     if let (Some(hit), Some(_)) = (app.canvas.snap, app.canvas.cursor) {
         draw_snap_marker(painter, xf.to_screen(hit.point), &hit);
     }
+    peers::draw(app, painter, &xf, &t);
     draw_tiles(app, ui, tiles);
     // UCS icon, ViewCube and viewport label.
     if app.session.ucsicon_bits() & 1 != 0 {

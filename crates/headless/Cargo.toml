@@ -1,0 +1,19 @@
+[package]
+name = "cadcraft-headless"
+description = "CADCraft with no window: a drawing file into a co-editing room's snapshot, and a snapshot back into a file"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+cadcraft-doc = { workspace = true }
+cadcraft-collab = { workspace = true }
+cadcraft-io = { workspace = true }
+sha2 = "0.10"
+
+[dev-dependencies]
+cadcraft-engine = { workspace = true }
+serde_json = { workspace = true }
