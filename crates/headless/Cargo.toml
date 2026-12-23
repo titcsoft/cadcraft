@@ -11,6 +11,7 @@ workspace = true
 [dependencies]
 cadcraft-doc = { workspace = true }
 cadcraft-collab = { workspace = true }
+cadcraft-fonts = { workspace = true }
 cadcraft-io = { workspace = true }
 sha2 = "0.10"
 

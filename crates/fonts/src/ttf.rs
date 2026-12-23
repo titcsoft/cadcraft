@@ -334,14 +334,24 @@ enum Source {
     Static(&'static [u8]),
 }
 
+static COMPILED_IN_ONLY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Uses only the fonts compiled into the binary from now on, and looks at no font folder: for a
+/// process that may not read files, and one whose result must not depend on the machine's fonts.
+/// Call it before the first font lookup.
+pub fn use_compiled_in_only() {
+    COMPILED_IN_ONLY.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
 fn lock() -> MutexGuard<'static, Db> {
     static DB: OnceLock<Mutex<Db>> = OnceLock::new();
     let mut g = DB.get_or_init(|| Mutex::new(Db::default())).lock().unwrap_or_else(PoisonError::into_inner);
     if !g.scanned {
         g.scanned = true;
-        let user = scan_dirs(&user_dirs(), true);
+        let installed = !COMPILED_IN_ONLY.load(std::sync::atomic::Ordering::Relaxed);
+        let user = if installed { scan_dirs(&user_dirs(), true) } else { HashMap::new() };
         g.user = user.keys().cloned().collect();
-        let mut all = scan();
+        let mut all = if installed { scan() } else { HashMap::new() };
         all.extend(user);
         g.paths = all.into_iter().map(|(stem, p)| (stem, Source::File(p))).collect();
         // Embedded craft-fonts fonts take the place of an installed file with the same stem,

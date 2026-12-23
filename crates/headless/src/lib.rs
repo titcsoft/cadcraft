@@ -15,7 +15,7 @@
 //! Each call is bounded: the input size and the object count are capped, and the call runs under a
 //! deadline. A deadline can only abandon a call that does not return, not stop it, so the caller
 //! should still run each call in a process of its own with a memory limit, as collab-server does.
-//! That process must also say so ([`isolated`]) before it reads or writes a DWG.
+//! That process must also say so ([`isolated`]) before it reads or writes a file.
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
 use std::fmt::Write as _;
@@ -95,9 +95,11 @@ pub struct Imported {
 }
 
 /// Says that this process exists only to run one of these calls and is contained by its parent, so
-/// the DWG reader and writer may run in it. Without this a DWG is refused.
+/// the DWG reader and writer may run in it. Without this a DWG is refused. From here on the process
+/// also uses only the fonts it was built with, so it reads no file of the machine it runs on.
 pub fn isolated() {
     cadcraft_io::dwg_worker::allow_in_process();
+    cadcraft_fonts::ttf::use_compiled_in_only();
 }
 
 fn sha256(bytes: &[u8]) -> String {

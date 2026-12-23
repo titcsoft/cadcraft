@@ -946,6 +946,7 @@ dependencies = [
  "cadcraft-collab",
  "cadcraft-doc",
  "cadcraft-engine",
+ "cadcraft-fonts",
  "cadcraft-io",
  "serde_json",
  "sha2 0.10.9",
