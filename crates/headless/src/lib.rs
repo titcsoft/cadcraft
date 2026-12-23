@@ -162,7 +162,7 @@ fn room(e: cadcraft_collab::Error) -> Error {
 }
 
 fn join(snapshot: &[u8]) -> Result<(Arc<Drawing>, Link), Error> {
-    let link = Link::new();
+    let link = Link::reader();
     link.import(snapshot).map_err(room)?;
     let (_, drawing) = Replica::join(link.clone()).map_err(room)?;
     Ok((drawing, link))

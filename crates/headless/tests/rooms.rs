@@ -67,3 +67,10 @@ fn an_export_without_its_base_is_an_error() {
     let room = import(APARTMENT, &Limits::default()).expect("import");
     assert_eq!(open(&room.snapshot, &[]).err(), Some(Error::MissingMedia(vec![room.media[0].0.clone()])));
 }
+
+#[test]
+fn a_room_exports_the_same_file_each_time() {
+    let room = import(APARTMENT, &Limits::default()).expect("import");
+    let out = || export(&room.snapshot, &room.media, FileType::Dxf, &Limits::default()).expect("export");
+    assert!(out() == out());
+}
