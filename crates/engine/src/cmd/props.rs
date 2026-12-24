@@ -5,7 +5,7 @@ mod change;
 mod chprop;
 mod dash_units;
 mod matchprop;
-mod rename;
+pub(in crate::cmd) mod rename;
 mod set;
 pub(crate) mod xdata;
 

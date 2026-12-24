@@ -22,6 +22,25 @@ impl Person {
     fn len(&self) -> usize {
         self.session.docs.iter().find(|d| d.uid == self.doc).expect("open").doc.model.len()
     }
+    fn drawing(&self) -> &cadcraft_doc::Drawing {
+        &self.session.docs.iter().find(|d| d.uid == self.doc).expect("open").doc
+    }
+    fn layouts(&self) -> Vec<(&str, usize)> {
+        self.drawing().layouts.iter().map(|l| (l.name.as_str(), l.entities.len())).collect()
+    }
+    /// Objects on the layout `name`.
+    fn on(&self, name: &str) -> Option<usize> {
+        self.layouts().into_iter().find(|(n, _)| *n == name).map(|(_, len)| len)
+    }
+    /// Draws a line on the layout `name` and goes back to model space.
+    fn line_on(&mut self, name: &str, x: f64) {
+        self.run("layout.set", json!({"name": name}));
+        self.line(x, 1.0);
+        self.run("layout.set", json!({"name": "Model"}));
+    }
+    fn undo(&mut self) {
+        self.session.undo().expect("undoes").expect("a step");
+    }
     fn select_all(&mut self) {
         let all: Vec<_> = self.session.state().expect("open").doc.model.handles();
         self.session.state_mut().expect("open").selection = all;
@@ -59,7 +78,8 @@ impl Room {
     }
 
     /// One frame of person `i`: what they did goes out, `take` of what waits for them comes in.
-    fn frame(&mut self, i: usize, take: usize) {
+    /// Returns whether anything went out.
+    fn frame(&mut self, i: usize, take: usize) -> bool {
         let p = &mut self.0[i];
         for update in p.inbox.drain(..take.min(p.inbox.len())) {
             p.link.import(&update).expect("imports");
@@ -69,20 +89,26 @@ impl Room {
         // What a command under way has drawn so far is not in the room.
         let check = if p.session.running.is_some() { None } else { p.session.collab_check(p.doc) };
         assert_eq!(check, None, "person {i} is not in step with the document");
-        if let Some(update) = p.link.take_local() {
-            for (j, other) in self.0.iter_mut().enumerate() {
-                if j != i {
-                    other.inbox.push(update.clone());
-                }
+        let Some(update) = p.link.take_local() else { return false };
+        for (j, other) in self.0.iter_mut().enumerate() {
+            if j != i {
+                other.inbox.push(update.clone());
             }
         }
+        true
     }
 
     fn settle(&mut self) {
-        for _ in 0..2 {
+        // Twice, and then until nobody writes: taking something in can make a person write.
+        for round in 0.. {
+            let mut wrote = false;
             for i in 0..self.0.len() {
-                self.frame(i, usize::MAX);
+                wrote |= self.frame(i, usize::MAX);
             }
+            if round > 0 && !wrote {
+                break;
+            }
+            assert!(round < 20, "people keep answering each other");
         }
         let first = self.0[0].session.docs.iter().find(|d| d.uid == self.0[0].doc).expect("open").doc.clone();
         for p in &self.0[1..] {
@@ -192,6 +218,247 @@ fn a_command_under_way_sends_nothing_until_it_ends_and_loses_nothing_that_arrive
     assert_eq!(room.0[1].len(), 3, "the seeded two and the other person's line");
 }
 
+/// A room of two where the first person has made the layout `Plan` with a line on it.
+fn plan() -> Room {
+    let mut room = Room::new(2);
+    room.0[0].run("layout.new", json!({"name": "Plan"}));
+    room.0[0].line_on("Plan", 0.0);
+    room.settle();
+    room
+}
+
+#[test]
+fn renaming_a_layout_keeps_what_another_person_does_on_it() {
+    let mut room = plan();
+    let before = room.0[0].on("Plan").expect("a layout");
+    room.0[0].run("layout.rename", json!({"from": "Plan", "to": "Sheet"}));
+    room.0[1].line_on("Plan", 5.0);
+    room.settle();
+    assert_eq!(room.0[0].on("Sheet"), Some(before + 1));
+    assert_eq!(room.0[0].on("Plan"), None);
+    // The name is free again, and what is under it then is another layout.
+    room.0[1].run("layout.new", json!({"name": "Plan"}));
+    room.0[1].line_on("Plan", 1.0);
+    room.0[0].line_on("Sheet", 7.0);
+    room.settle();
+    assert_eq!(room.0[1].on("Sheet"), Some(before + 2));
+    room.0[1].run("layout.rename", json!({"from": "Sheet", "to": "SHEET"}));
+    room.0[0].line_on("Sheet", 9.0);
+    room.settle();
+    assert_eq!(room.0[0].on("SHEET"), Some(before + 3));
+}
+
+#[test]
+fn renaming_an_empty_layout_keeps_what_another_person_draws_on_it() {
+    let mut room = Room::new(2);
+    room.0[0].run("layout.new", json!({"name": "Plan"}));
+    room.settle();
+    let before = room.0[0].on("Plan").expect("a layout");
+    room.0[0].run("layout.rename", json!({"from": "Plan", "to": "Sheet"}));
+    room.0[1].line_on("Plan", 5.0);
+    room.settle();
+    assert_eq!(room.0[0].on("Sheet"), Some(before + 1));
+}
+
+#[test]
+fn undo_and_redo_of_a_rename_keep_what_another_person_drew_since() {
+    let mut room = plan();
+    let before = room.0[0].on("Plan").expect("a layout");
+    room.0[0].run("layout.rename", json!({"from": "Plan", "to": "Sheet"}));
+    room.settle();
+    room.0[1].line_on("Sheet", 5.0);
+    room.settle();
+    room.0[0].undo();
+    room.settle();
+    assert_eq!(room.0[1].on("Plan"), Some(before + 1), "{:?}", room.0[1].layouts());
+    room.0[1].line_on("Plan", 6.0);
+    room.settle();
+    room.0[0].session.redo().expect("redoes").expect("a step");
+    room.settle();
+    assert_eq!(room.0[1].on("Sheet"), Some(before + 2), "{:?}", room.0[1].layouts());
+}
+
+#[test]
+fn undo_after_another_person_renamed_the_layout_takes_back_only_your_own_work() {
+    let mut room = plan();
+    let before = room.0[0].on("Plan").expect("a layout");
+    room.0[0].line_on("Plan", 5.0);
+    room.settle();
+    room.0[1].run("layout.rename", json!({"from": "Plan", "to": "Sheet"}));
+    room.settle();
+    room.0[0].undo();
+    room.settle();
+    assert_eq!(room.0[1].on("Sheet"), Some(before), "{:?}", room.0[1].layouts());
+    assert_eq!(room.0[1].on("Plan"), None);
+}
+
+#[test]
+fn a_layout_two_people_rename_at_once_stays_one_layout() {
+    let mut room = plan();
+    let (before, layouts) = (room.0[0].on("Plan").expect("a layout"), room.0[0].layouts().len());
+    room.0[0].run("layout.rename", json!({"from": "Plan", "to": "Sheet"}));
+    room.0[0].line_on("Sheet", 5.0);
+    room.0[1].run("layout.rename", json!({"from": "Plan", "to": "Drawing"}));
+    room.0[1].line_on("Drawing", 6.0);
+    room.settle();
+    assert_eq!(room.0[0].layouts().len(), layouts, "{:?}", room.0[0].layouts());
+    assert_eq!(room.0[0].on("Drawing"), Some(before + 2));
+    // The name that lost does not come back when the other one changes.
+    room.0[1].run("layout.rename", json!({"from": "Drawing", "to": "Z"}));
+    room.settle();
+    assert_eq!((room.0[0].layouts().len(), room.0[0].on("Z")), (layouts, Some(before + 2)));
+    room.0[0].run("layout.delete", json!({"name": "Z"}));
+    room.settle();
+    assert_eq!(room.0[1].layouts().len(), layouts - 1, "{:?}", room.0[1].layouts());
+}
+
+#[test]
+fn undoing_a_new_layout_keeps_it_once_another_person_drew_on_it() {
+    let mut room = Room::new(2);
+    room.0[0].run("layout.new", json!({"name": "Plan"}));
+    room.settle();
+    let before = room.0[0].on("Plan").expect("a layout");
+    room.0[1].line_on("Plan", 5.0);
+    room.settle();
+    room.0[0].undo();
+    room.settle();
+    assert_eq!(room.0[1].on("Plan"), Some(before + 1), "{:?}", room.0[1].layouts());
+}
+
+#[test]
+fn two_people_who_make_a_layout_of_one_name_at_once_share_it() {
+    let mut room = Room::new(2);
+    for (p, x) in room.0.iter_mut().zip([0.0, 1.0]) {
+        p.run("layout.new", json!({"name": "Plan", "viewport": false}));
+        p.line_on("Plan", x);
+    }
+    room.settle();
+    assert_eq!(room.0[0].on("Plan"), Some(2), "{:?}", room.0[0].layouts());
+}
+
+/// Makes the block `Door` of the first object, which leaves an insert of it.
+fn door(p: &mut Person) {
+    p.select_nth(0);
+    p.run("block", json!({"name": "Door", "base": [0, 0]}));
+}
+
+fn missing(d: &cadcraft_doc::Drawing) -> Vec<String> {
+    let mut out = Vec::new();
+    for e in d.model.iter().chain(d.layouts.iter().flat_map(|l| l.entities.iter())).chain(d.blocks.values().flat_map(|b| b.entities.iter())) {
+        if d.layer(&e.common.layer).is_none() {
+            out.push(format!("layer {}", e.common.layer));
+        }
+        if let cadcraft_doc::EntityKind::Insert(i) = &e.kind
+            && d.block(&i.block).is_none()
+        {
+            out.push(format!("block {}", i.block));
+        }
+    }
+    out
+}
+
+#[test]
+fn undoing_a_new_block_keeps_it_once_another_person_used_it() {
+    let mut room = Room::new(2);
+    door(&mut room.0[0]);
+    room.settle();
+    room.0[1].run("insert", json!({"name": "Door", "at": [9, 9]}));
+    room.settle();
+    room.0[0].undo();
+    room.settle();
+    let d = room.0[1].drawing();
+    assert_eq!(missing(d), Vec::<String>::new());
+    assert_eq!(d.block("Door").map(|b| b.entities.len()), Some(1));
+}
+
+#[test]
+fn redoing_an_insert_brings_back_the_block_another_person_deleted_meanwhile() {
+    let mut room = Room::new(2);
+    door(&mut room.0[0]);
+    room.settle();
+    room.0[1].run("insert", json!({"name": "Door", "at": [9, 9]}));
+    room.settle();
+    room.0[1].undo();
+    room.settle();
+    room.0[0].undo();
+    room.settle();
+    assert!(room.0[1].drawing().block("Door").is_none(), "nothing names it");
+    room.0[1].session.redo().expect("redoes").expect("a step");
+    room.settle();
+    let d = room.0[0].drawing();
+    assert_eq!(missing(d), Vec::<String>::new());
+    assert_eq!(d.block("Door").map(|b| b.entities.len()), Some(1));
+}
+
+#[test]
+fn renaming_a_block_another_person_inserts_at_once_keeps_the_insert() {
+    let mut room = Room::new(2);
+    door(&mut room.0[0]);
+    room.settle();
+    room.0[0].run("rename", json!({"table": "block", "from": "Door", "to": "Gate"}));
+    room.0[1].run("insert", json!({"name": "Door", "at": [9, 9]}));
+    room.settle();
+    let d = room.0[0].drawing();
+    assert_eq!(missing(d), Vec::<String>::new());
+    assert_eq!(d.blocks.values().filter(|b| b.name == "Door" || b.name == "Gate").count(), 1);
+    // And the insert follows the name back when the rename is undone.
+    room.0[0].undo();
+    room.settle();
+    assert_eq!(missing(room.0[1].drawing()), Vec::<String>::new());
+}
+
+#[test]
+fn a_layer_goes_only_when_nobody_uses_it() {
+    let put = |p: &mut Person| {
+        p.select_nth(0);
+        p.run("properties.set", json!({"layer": "Walls"}));
+    };
+    // Its maker takes it back after another person used it.
+    let mut room = Room::new(2);
+    room.0[0].run("layer.new", json!({"name": "Walls"}));
+    room.settle();
+    put(&mut room.0[1]);
+    room.settle();
+    room.0[0].undo();
+    room.settle();
+    assert_eq!(missing(room.0[1].drawing()), Vec::<String>::new());
+    // Or while they do.
+    let mut room = Room::new(2);
+    room.0[0].run("layer.new", json!({"name": "Walls"}));
+    room.settle();
+    put(&mut room.0[1]);
+    room.0[0].undo();
+    room.settle();
+    assert_eq!(missing(room.0[1].drawing()), Vec::<String>::new());
+    // One that nobody uses goes.
+    let mut room = Room::new(2);
+    room.0[0].run("layer.new", json!({"name": "Walls"}));
+    room.settle();
+    room.0[0].undo();
+    room.settle();
+    assert!(room.0[1].drawing().layer("Walls").is_none());
+}
+
+#[test]
+fn what_another_person_draws_under_or_over_goes_there_in_your_undo_steps_too() {
+    let mut room = Room::new(2);
+    for i in 0..5 {
+        room.0[0].line(f64::from(i), 0.0);
+    }
+    room.settle();
+    let first = room.0[1].drawing().model.handles()[0];
+    room.0[1].line(9.0, 9.0);
+    let new = room.0[1].drawing().model.last().expect("a line").handle;
+    room.0[1].session.state_mut().expect("open").selection = vec![new];
+    room.0[1].run("draworder", json!({"order": "back"}));
+    room.settle();
+    for _ in 0..3 {
+        room.0[0].undo();
+        room.settle();
+        assert_eq!(room.0[1].drawing().model.handles()[..2], [new, first]);
+    }
+}
+
 /// A small generator, so that a failing seed can be run again.
 struct Rng(u64);
 
@@ -206,7 +473,7 @@ impl Rng {
 
 fn act(p: &mut Person, rng: &mut Rng) {
     let (x, y) = (rng.next(50) as f64, rng.next(50) as f64);
-    match rng.next(14) {
+    match rng.next(20) {
         0 | 1 => p.line(x, y),
         2 => p.run("circle", json!({"center": [x, y], "radius": 1.0 + rng.next(5) as f64})),
         3 => p.run("text", json!({"at": [x, y], "height": 2.5, "text": "Phòng khách"})),
@@ -230,6 +497,28 @@ fn act(p: &mut Person, rng: &mut Rng) {
         13 if p.select_nth(rng.next(100)) => {
             let _ = p.session.execute("block", &json!({"name": format!("B{}", rng.next(4)), "base": [x, y]}));
         }
+        // Any of these is refused when the name is taken or gone.
+        14 => {
+            let _ = p.session.execute("layout.new", &json!({"name": format!("P{}", rng.next(4))}));
+        }
+        15 => {
+            let _ = p.session.execute("layout.rename", &json!({"from": format!("P{}", rng.next(4)), "to": format!("P{}", rng.next(4))}));
+        }
+        16 if rng.next(3) == 0 => {
+            let _ = p.session.execute("layout.delete", &json!({"name": format!("P{}", rng.next(4))}));
+        }
+        16 | 17 => {
+            let name = format!("P{}", rng.next(4));
+            if p.on(&name).is_some() {
+                p.line_on(&name, x);
+            }
+        }
+        18 => {
+            let _ = p.session.execute("rename", &json!({"table": "block", "from": format!("B{}", rng.next(4)), "to": format!("B{}", rng.next(4))}));
+        }
+        19 => {
+            let _ = p.session.execute("insert", &json!({"name": format!("B{}", rng.next(4)), "at": [x, y]}));
+        }
         _ => {}
     }
 }
@@ -250,6 +539,7 @@ fn people_who_do_anything_at_all_end_with_one_drawing() {
         }
         let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| room.settle()));
         assert!(done.is_ok(), "seed {seed}");
+        assert_eq!(missing(room.0[0].drawing()), Vec::<String>::new(), "seed {seed}");
         room.0[0].select_all();
     }
 }

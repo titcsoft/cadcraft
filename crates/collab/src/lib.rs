@@ -8,6 +8,7 @@
 
 pub use loro;
 
+mod homes;
 mod link;
 mod order;
 mod presence;

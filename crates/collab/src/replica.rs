@@ -4,9 +4,10 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
-use cadcraft_doc::{Common, Drawing, Entity, EntityKind, EntityStore, Handle};
+use cadcraft_doc::{Block, Common, Drawing, Entity, EntityKind, EntityStore, Handle};
 use loro::{LoroMap, LoroValue, ValueOrContainer};
 
+use crate::homes::{self, Homes};
 use crate::link::{Changed, Error, Link, loro};
 use crate::order;
 use crate::schema::{META, Root, SCHEMA, SCHEMA_KEY, START_KEY, Space, lane, parse_root, table};
@@ -27,6 +28,11 @@ pub struct Replica {
     synced: Arc<Drawing>,
     objects: HashMap<Space, Places<Handle>>,
     rows: HashMap<&'static str, Places<String>>,
+    /// The homes the document's layouts and blocks have ([`homes`]).
+    homes: HashMap<&'static str, Homes>,
+    /// Layouts and blocks made here and by someone else at once: the document can hold objects of
+    /// theirs that no event will name.
+    shared: HashSet<Space>,
 }
 
 impl std::fmt::Debug for Replica {
@@ -35,20 +41,45 @@ impl std::fmt::Debug for Replica {
     }
 }
 
+/// The name of the block whose home is `home`.
+fn block_key<'a>(d: &'a Drawing, home: &str) -> Option<&'a String> {
+    let is = |(k, b): &(&String, &Arc<Block>)| homes::of_block(k, b) == home;
+    d.blocks.get_key_value(home).filter(is).or_else(|| d.blocks.iter().find(is)).map(|(k, _)| k)
+}
+
 fn store<'a>(d: &'a Drawing, space: &Space) -> Option<&'a EntityStore> {
     match space {
         Space::Model => Some(&d.model),
-        Space::Layout(n) => d.layouts.iter().find(|l| l.name == *n).map(|l| &l.entities),
-        Space::Block(n) => d.blocks.get(n.as_str()).map(|b| &b.entities),
+        Space::Layout(home) => d.layouts.iter().find(|l| homes::of_layout(l) == home.as_str()).map(|l| &l.entities),
+        Space::Block(home) => d.blocks.get(block_key(d, home)?).map(|b| &b.entities),
     }
 }
 
 fn store_mut<'a>(d: &'a mut Drawing, space: &Space) -> Option<&'a mut EntityStore> {
     match space {
         Space::Model => Some(&mut d.model),
-        Space::Layout(n) => d.layouts.iter_mut().find(|l| l.name == *n).map(|l| &mut l.entities),
-        Space::Block(n) => d.blocks.get_mut(n.as_str()).map(|b| &mut Arc::make_mut(b).entities),
+        Space::Layout(home) => {
+            let i = d.layouts.iter().position(|l| homes::of_layout(l) == home.as_str())?;
+            d.layouts.get_mut(i).map(|l| &mut l.entities)
+        }
+        Space::Block(home) => {
+            let key = block_key(d, home)?.clone();
+            d.blocks.get_mut(&key).map(|b| &mut Arc::make_mut(b).entities)
+        }
     }
+}
+
+/// The table that lists `space`, and its home.
+fn listed(space: &Space) -> Option<(&'static str, &str)> {
+    match space {
+        Space::Model => None,
+        Space::Layout(home) => Some((homes::LAYOUTS, home)),
+        Space::Block(home) => Some((homes::BLOCKS, home)),
+    }
+}
+
+fn space(table: &str, home: String) -> Space {
+    if table == homes::LAYOUTS { Space::Layout(home) } else { Space::Block(home) }
 }
 
 fn text(m: &LoroMap, key: &str) -> Option<String> {
@@ -104,12 +135,12 @@ fn split_row(text: &str) -> Option<(&str, &str)> {
 
 impl Replica {
     fn new(link: Link, synced: Arc<Drawing>) -> Replica {
-        Replica { link, synced, objects: HashMap::new(), rows: HashMap::new() }
+        Replica { link, synced, objects: HashMap::new(), rows: HashMap::new(), homes: HashMap::new(), shared: HashSet::new() }
     }
 
     /// Writes `d` into an empty room. The drawing must take its new handles from
     /// [`Replica::first_handle`] on.
-    pub fn seed(link: Link, d: &Arc<Drawing>) -> Result<Replica, Error> {
+    pub fn seed(link: Link, d: &mut Arc<Drawing>) -> Result<Replica, Error> {
         if !link.version().is_empty() {
             return Err(Error::NotEmpty);
         }
@@ -121,6 +152,7 @@ impl Replica {
         for t in TABLES {
             (t.set)(&mut empty, &Rows::new());
         }
+        homes::settle_all(&Drawing { layouts: Vec::new().into(), ..Drawing::default() }, d);
         let mut r = Replica::new(link, Arc::new(empty));
         r.write(d)?;
         r.link.doc().commit();
@@ -151,11 +183,20 @@ impl Replica {
         lane(self.link.peer())
     }
 
+    /// Notes in `d` which layouts and blocks were renamed since the last flush or apply, so that
+    /// their objects stay where the document keeps them. [`Replica::flush`] does it too.
+    pub fn settle_names(&self, d: &mut Arc<Drawing>) {
+        if !Arc::ptr_eq(d, &self.synced) {
+            homes::settle_all(&self.synced, d);
+        }
+    }
+
     /// Writes what `d` changed since the last flush or apply. Returns whether anything did.
-    pub fn flush(&mut self, d: &Arc<Drawing>) -> Result<bool, Error> {
+    pub fn flush(&mut self, d: &mut Arc<Drawing>) -> Result<bool, Error> {
         if Arc::ptr_eq(d, &self.synced) {
             return Ok(false);
         }
+        self.settle_names(d);
         let before = self.link.doc().oplog_vv();
         self.write(d)?;
         self.link.doc().commit();
@@ -164,6 +205,12 @@ impl Replica {
 
     fn write(&mut self, d: &Arc<Drawing>) -> Result<(), Error> {
         let old = std::mem::replace(&mut self.synced, d.clone());
+        let mut fresh = Vec::new();
+        for space in Space::all(d) {
+            if store(&old, &space).is_none() && !self.is_listed(&space) {
+                fresh.push(space);
+            }
+        }
         for t in TABLES {
             if !(t.same)(&old, d) {
                 self.write_table(t, &(t.rows)(&old), &(t.rows)(d))?;
@@ -175,7 +222,11 @@ impl Replica {
             let old = match store(&old, &space) {
                 Some(old) => old,
                 None => {
-                    self.clear_leftovers(&space, new)?;
+                    if fresh.contains(&space) {
+                        self.clear_leftovers(&space, new)?;
+                    } else {
+                        self.shared.insert(space.clone());
+                    }
                     &none
                 }
             };
@@ -192,6 +243,25 @@ impl Replica {
             }
         }
         Ok(())
+    }
+
+    /// Whether the document has a layout or block with this home: someone else can have made one
+    /// of the same name, which is not in the drawing yet.
+    fn is_listed(&self, space: &Space) -> bool {
+        let Some((name, home)) = listed(space) else { return true };
+        if self.link.doc().get_map(space.shape()).is_empty() {
+            return false;
+        }
+        let mut found = false;
+        self.link.doc().get_map(table(name)).for_each(|key, v| {
+            if !found
+                && let ValueOrContainer::Value(LoroValue::String(s)) = v
+                && let Some((_, record)) = split_row(&s)
+            {
+                found = homes::of_row(name, key, record).is_some_and(|(h, _)| h == home);
+            }
+        });
+        found
     }
 
     /// Someone who deleted a layout or block does not delete what others put into it meanwhile.
@@ -226,6 +296,18 @@ impl Replica {
         let kept: HashSet<&str> = keys.into_iter().collect();
         for key in was.keys().filter(|k| !kept.contains(*k)) {
             loro(map.delete(key))?;
+        }
+        if let Some(homes) = homes::of_table(t.name, &self.synced) {
+            // A row passed over goes for good now: it must not come back when the one it lost to
+            // is renamed or deleted.
+            for key in homes::passed_over(self.homes.entry(t.name).or_default()).iter().filter(|k| !kept.contains(k.as_str())) {
+                loro(map.delete(key))?;
+            }
+            let of = |((key, record), home): (&(String, String), String)| {
+                let own = homes::of_row(t.name, key, record).is_some_and(|(_, own)| own);
+                (key.clone(), (home, own))
+            };
+            self.homes.insert(t.name, new.iter().zip(homes).map(of).collect());
         }
         Ok(())
     }
@@ -266,7 +348,7 @@ impl Replica {
     /// work. Flush first: an entry this replica changed too is then already in the document.
     pub fn apply<'a>(&mut self, d: &'a mut Arc<Drawing>, history: impl IntoIterator<Item = &'a mut Arc<Drawing>>) -> Result<Applied, Error> {
         let changed = self.link.take_changed();
-        if changed.is_empty() {
+        if changed.is_empty() && self.shared.is_empty() {
             return Ok(Applied::default());
         }
         if changed.contains_key(META) {
@@ -276,13 +358,14 @@ impl Replica {
         let mut applied = Applied { changed: false, removed: Vec::new() };
         let same = Arc::ptr_eq(d, &self.synced);
         let mut synced = self.synced.clone();
-        applied.changed = self.patch(Arc::make_mut(&mut synced), &patch);
+        applied.changed = self.patch_synced(Arc::make_mut(&mut synced), &patch);
+        self.synced = synced.clone();
+        let placed = placed(&synced, &patch);
         if same {
             *d = synced.clone();
         } else {
-            self.patch(Arc::make_mut(d), &patch);
+            self.patch_step(Arc::make_mut(d), &patch, &placed);
         }
-        self.synced = synced;
         // Steps can share one drawing; keep them shared.
         let mut done: HashMap<*const Drawing, Arc<Drawing>> = HashMap::new();
         let mut held = Vec::new();
@@ -294,7 +377,7 @@ impl Replica {
             }
             // Keeps the address from being used again while `done` knows it.
             held.push(h.clone());
-            self.patch(Arc::make_mut(h), &patch);
+            self.patch_step(Arc::make_mut(h), &patch, &placed);
             done.insert(at, h.clone());
         }
         applied.removed = patch.objects.iter().filter(|o| o.entity.is_none()).map(|o| o.handle).collect();
@@ -323,6 +406,13 @@ impl Replica {
                 }
             });
             rows.sort();
+            if matches!(t.name, homes::LAYOUTS | homes::BLOCKS) {
+                let of = |(_, k, r): &(String, String, String)| Some((k.clone(), homes::of_row(t.name, k, r)?));
+                let homes: Homes = rows.iter().filter_map(of).collect();
+                let over = homes::passed_over(&homes);
+                rows.retain(|(_, k, _)| !over.contains(k));
+                self.homes.insert(t.name, homes);
+            }
             let places = rows.iter().map(|(p, k, _)| (k.clone(), p.clone())).collect();
             self.rows.insert(t.name, places);
             let rows: Rows = rows.into_iter().map(|(_, k, v)| (k, v)).collect();
@@ -335,6 +425,7 @@ impl Replica {
                 for e in objects {
                     new.push(e);
                 }
+                new.set_home(s.home().map(Into::into));
                 *s = new;
             }
         }
@@ -370,7 +461,7 @@ impl Replica {
             match parse_root(root) {
                 Some(Root::Objects(space)) => {
                     if *root == space.order() {
-                        patch.moved.insert(space.clone());
+                        patch.moved.entry(space.clone()).or_default().extend(keys.iter().filter_map(|k| unhex(k)));
                     }
                     touched.entry(space).or_default().extend(keys.iter().cloned());
                 }
@@ -387,6 +478,7 @@ impl Replica {
                         }
                         rows.push((key.clone(), row.map(|(_, record)| record.to_string())));
                     }
+                    self.follow_homes(t, &mut rows, &mut patch.gone);
                     patch.rows.push((t, rows));
                 }
                 Some(Root::Meta) | None => {}
@@ -394,20 +486,19 @@ impl Replica {
         }
         // A layout or block set again after someone deleted it brings objects no event named.
         for (t, rows) in &patch.rows {
-            let space: fn(String) -> Space = match t.name {
-                "layouts" => Space::Layout,
-                "blocks" => Space::Block,
-                _ => continue,
-            };
-            for (_, record) in rows {
-                let name = record.as_deref().and_then(|r| serde_json::from_str::<serde_json::Value>(r).ok());
-                let Some(name) = name.as_ref().and_then(|v| v.get("name")).and_then(|n| n.as_str()) else { continue };
-                let space = space(name.to_string());
+            let Some(homes) = self.homes.get(t.name) else { continue };
+            for (key, _) in rows.iter().filter(|(_, r)| r.is_some()) {
+                let Some((home, _)) = homes.get(key) else { continue };
+                let space = space(t.name, home.clone());
                 if store(&self.synced, &space).is_none() {
                     let map = self.link.doc().get_map(space.shape());
                     touched.entry(space).or_default().extend(map.keys().map(|k| k.to_string()));
                 }
             }
+        }
+        for space in std::mem::take(&mut self.shared) {
+            let map = self.link.doc().get_map(space.shape());
+            touched.entry(space).or_default().extend(map.keys().map(|k| k.to_string()));
         }
         for (space, keys) in touched {
             let doc = self.link.doc();
@@ -419,64 +510,192 @@ impl Replica {
                     known.insert(handle, place);
                 }
                 let entity = text(&shapes, &key).and_then(|s| entity(&key, &s, text(&looks, &key).as_deref()));
+                // One that comes back has its old place.
+                if entity.is_some() && store(&self.synced, &space).is_none_or(|s| !s.contains(handle)) {
+                    patch.moved.entry(space.clone()).or_default().insert(handle);
+                }
                 patch.objects.push(Object { space: space.clone(), handle, entity });
             }
         }
         patch
     }
 
-    /// Makes `d`'s objects and rows as `patch` has them. Returns whether that changed any.
-    fn patch(&self, d: &mut Drawing, patch: &Patch) -> bool {
+    /// Takes the changed `rows` of a table of layouts or blocks into [`Replica::homes`]. A row that
+    /// is passed over from now on reads as deleted, and one that no longer is reads as set.
+    fn follow_homes(&mut self, t: &'static Table, rows: &mut Vec<(String, Option<String>)>, gone: &mut HashSet<Space>) {
+        if !matches!(t.name, homes::LAYOUTS | homes::BLOCKS) {
+            return;
+        }
+        let homes = self.homes.entry(t.name).or_default();
+        let before = homes::passed_over(homes);
+        let had: HashSet<String> = homes.values().map(|(home, _)| home.clone()).collect();
+        for (key, record) in rows.iter() {
+            match record.as_deref().and_then(|r| homes::of_row(t.name, key, r)) {
+                Some(home) => homes.insert(key.clone(), home),
+                None => homes.remove(key),
+            };
+        }
+        let after = homes::passed_over(homes);
+        let has: HashSet<&str> = homes.values().map(|(home, _)| home.as_str()).collect();
+        gone.extend(had.into_iter().filter(|h| !has.contains(h.as_str())).map(|h| space(t.name, h)));
+        rows.retain(|(key, _)| !after.contains(key) && !before.contains(key));
+        let map = self.link.doc().get_map(table(t.name));
+        rows.extend(after.iter().map(|key| (key.clone(), None)));
+        for key in before.iter().filter(|k| !after.contains(*k)) {
+            let row = text(&map, key);
+            rows.push((key.clone(), row.as_deref().and_then(split_row).map(|(_, record)| record.to_string())));
+        }
+    }
+
+    /// Makes `d`, the drawing as the document had it, the drawing as the document has it now.
+    /// Returns whether that changed any.
+    fn patch_synced(&self, d: &mut Drawing, patch: &Patch) -> bool {
         let mut any = false;
         // Layouts and blocks first (`TABLES` ends with them): objects go into them.
         for (t, changed) in &patch.rows {
-            let mut rows = (t.rows)(d);
-            let before = rows.clone();
-            for (key, record) in changed {
-                match (rows.iter().position(|(k, _)| k == key), record) {
-                    (Some(i), Some(r)) => {
-                        if let Some(row) = rows.get_mut(i) {
-                            row.1.clone_from(r);
-                        }
-                    }
-                    (Some(i), None) => {
-                        rows.remove(i);
-                    }
-                    (None, Some(r)) => rows.push((key.clone(), r.clone())),
-                    (None, None) => {}
-                }
-            }
-            let places = self.rows.get(t.name);
-            let mut at = standing(rows.iter().map(|(k, _)| (places.and_then(|p| p.get(k)), k.clone()))).into_iter();
-            rows.sort_by_cached_key(|_| at.next());
-            if rows != before {
-                (t.set)(d, &rows);
-                any = true;
-            }
+            any |= self.patch_rows(d, t, changed, &patch.gone);
         }
-        let mut unsorted: HashSet<&Space> = patch.moved.iter().collect();
+        let mut raised: HashMap<&Space, Vec<Entity>> = HashMap::new();
         for o in &patch.objects {
             let Some(s) = store_mut(d, &o.space) else { continue };
             any |= match &o.entity {
-                Some(e) if s.contains(o.handle) => s.get(o.handle).is_some_and(|x| x.as_ref() != e) && s.replace(e.clone()),
+                Some(e) if s.contains(o.handle) && !patch.is_moved(o) => s.get(o.handle).is_some_and(|x| x.as_ref() != e) && s.replace(e.clone()),
                 Some(e) => {
-                    s.push(e.clone());
-                    unsorted.insert(&o.space);
+                    s.remove(o.handle);
+                    raised.entry(&o.space).or_default().push(e.clone());
                     true
                 }
                 None => s.remove(o.handle).is_some(),
             };
         }
-        for space in unsorted {
+        for (space, mut objects) in raised {
             let (Some(s), Some(places)) = (store_mut(d, space), self.objects.get(space)) else { continue };
-            let at = standing(s.iter().map(|e| (places.get(&e.handle), e.handle)));
-            if !at.is_sorted() {
-                let at: HashMap<Handle, _> = s.iter().map(|e| e.handle).zip(at).collect();
-                s.sort_by_key(|e| at.get(&e.handle).cloned());
-                any = true;
+            let at = |e: &Entity| (places.get(&e.handle).map(String::as_str).unwrap_or_default(), e.handle);
+            objects.sort_by(|a, b| at(a).cmp(&at(b)));
+            // Most of what comes in is new, and goes on top.
+            let on_top = s.last().is_none_or(|top| objects.first().is_none_or(|e| at(top) < at(e)));
+            objects.into_iter().for_each(|e| s.push(e));
+            if !on_top {
+                s.sort_by_key(at);
             }
         }
         any
+    }
+
+    fn patch_rows(&self, d: &mut Drawing, t: &Table, changed: &[(String, Option<String>)], gone: &HashSet<Space>) -> bool {
+        let mut rows = (t.rows)(d);
+        let before = rows.clone();
+        if let Some(homes) = homes::of_table(t.name, d) {
+            // The layout or block is another person's to name now, or to delete, whatever this
+            // step calls it.
+            let named: HashMap<&str, &str> = changed
+                .iter()
+                .filter(|(_, r)| r.is_some())
+                .filter_map(|(k, _)| Some((self.homes.get(t.name)?.get(k)?.0.as_str(), k.as_str())))
+                .collect();
+            let mut homes = homes.into_iter();
+            rows.retain(|(key, _)| {
+                let Some(home) = homes.next() else { return true };
+                named.get(home.as_str()).is_none_or(|k| *k == key.as_str()) && !gone.contains(&space(t.name, home))
+            });
+        }
+        let mut at: HashMap<String, usize> = rows.iter().enumerate().map(|(i, (k, _))| (k.clone(), i)).collect();
+        let mut dropped = HashSet::new();
+        for (key, record) in changed {
+            match (at.get(key), record) {
+                (Some(i), Some(r)) => {
+                    if let Some(row) = rows.get_mut(*i) {
+                        row.1.clone_from(r);
+                    }
+                }
+                (Some(_), None) => {
+                    dropped.insert(key);
+                }
+                (None, Some(r)) => {
+                    at.insert(key.clone(), rows.len());
+                    rows.push((key.clone(), r.clone()));
+                }
+                (None, None) => {}
+            }
+        }
+        rows.retain(|(k, _)| !dropped.contains(k));
+        let places = self.rows.get(t.name);
+        let mut at = standing(rows.iter().map(|(k, _)| (places.and_then(|p| p.get(k)), k.clone()))).into_iter();
+        rows.sort_by_cached_key(|_| at.next());
+        let any = rows != before;
+        if any {
+            (t.set)(d, &rows);
+        }
+        any
+    }
+
+    /// Takes `patch` into an earlier drawing, or one a command is changing. [`Replica::synced`]
+    /// has it already.
+    fn patch_step(&self, d: &mut Drawing, patch: &Patch, placed: &[Placed<'_>]) {
+        let mut rows: Vec<(&'static Table, Vec<(String, Option<String>)>)> = patch.rows.clone();
+        // A layout or block this step lacks, because this person made it later, comes into it once
+        // someone else draws there: going back must not take that away.
+        let mut wanted: HashSet<&Space> = patch.objects.iter().filter(|o| o.entity.is_some()).map(|o| &o.space).collect();
+        wanted.retain(|space| store(d, space).is_none() && store(&self.synced, space).is_some());
+        for (name, home) in wanted.into_iter().filter_map(listed) {
+            let key = self.homes.get(name).and_then(|h| h.iter().filter(|(_, (h, _))| h == home).min_by_key(|(k, (_, own))| (!*own, *k)));
+            let (Some(t), Some((key, _))) = (tables::table(name), key) else { continue };
+            let Some((_, record)) = (t.rows)(&self.synced).into_iter().find(|(k, _)| k == key) else { continue };
+            match rows.iter_mut().find(|(r, _)| r.name == name) {
+                Some((_, rows)) if rows.iter().any(|(k, _)| k == key) => {}
+                Some((_, rows)) => rows.push((key.clone(), Some(record))),
+                None => rows.push((t, vec![(key.clone(), Some(record))])),
+            }
+        }
+        for (t, changed) in &rows {
+            let had: Option<HashSet<String>> = homes::of_table(t.name, d).map(|h| h.into_iter().collect());
+            self.patch_rows(d, t, changed, &patch.gone);
+            let Some(had) = had else { continue };
+            for home in homes::of_table(t.name, d).unwrap_or_default().into_iter().filter(|h| !had.contains(h)) {
+                let space = space(t.name, home);
+                if let (Some(all), Some(s)) = (store(&self.synced, &space), store_mut(d, &space)) {
+                    *s = all.clone();
+                }
+            }
+        }
+        for o in &patch.objects {
+            let holds = store(d, &o.space).map(|s| s.get(o.handle).map(|x| o.entity.as_ref() == Some(x.as_ref())));
+            match (holds, &o.entity) {
+                (Some(Some(false)), Some(e)) => {
+                    store_mut(d, &o.space).map(|s| s.replace(e.clone()));
+                }
+                (Some(Some(_)), None) => {
+                    store_mut(d, &o.space).map(|s| s.remove(o.handle));
+                }
+                _ => {}
+            }
+        }
+        for p in placed {
+            let Some(s) = store_mut(d, p.space) else { continue };
+            let h = p.entity.handle;
+            if !s.contains(h) {
+                s.push(p.entity.clone());
+            } else if !p.moved {
+                continue;
+            }
+            let under = p.under.iter().find(|a| s.contains(**a));
+            let above = p.above.iter().find(|a| s.contains(**a));
+            match (under, above) {
+                (Some(under), _) => {
+                    if s.neighbours(h).is_none_or(|(b, _)| b != Some(*under)) {
+                        s.move_next_to(h, *under, true);
+                    }
+                }
+                (None, Some(above)) => {
+                    s.move_next_to(h, *above, false);
+                }
+                // The step has none of the objects around it.
+                (None, None) if p.under.is_empty() => {
+                    s.send_to_back(h);
+                }
+                (None, None) => {}
+            }
+        }
     }
 }
 
@@ -484,13 +703,70 @@ impl Replica {
 struct Patch {
     rows: Vec<(&'static Table, Vec<(String, Option<String>)>)>,
     objects: Vec<Object>,
-    moved: HashSet<Space>,
+    /// Objects whose place in the draw order was written.
+    moved: HashMap<Space, HashSet<Handle>>,
+    /// Layouts and blocks that are nobody's now.
+    gone: HashSet<Space>,
+}
+
+impl Patch {
+    fn is_moved(&self, o: &Object) -> bool {
+        self.moved.get(&o.space).is_some_and(|m| m.contains(&o.handle))
+    }
 }
 
 struct Object {
     space: Space,
     handle: Handle,
     entity: Option<Entity>,
+}
+
+/// An object someone wrote, and the nearest objects under and above it.
+struct Placed<'a> {
+    space: &'a Space,
+    entity: &'a Entity,
+    /// New, or put elsewhere in the draw order.
+    moved: bool,
+    under: Vec<Handle>,
+    above: Vec<Handle>,
+}
+
+/// How many objects on each side of one are tried as the one to put it next to.
+const AROUND: usize = 16;
+
+/// The objects `patch` sets, in draw order, with their places in `d`.
+fn placed<'a>(d: &Drawing, patch: &'a Patch) -> Vec<Placed<'a>> {
+    let mut out: Vec<Placed<'a>> = Vec::new();
+    let mut spaces: HashMap<&Space, HashMap<Handle, (&'a Entity, bool)>> = HashMap::new();
+    for o in &patch.objects {
+        if let Some(e) = &o.entity {
+            spaces.entry(&o.space).or_default().insert(o.handle, (e, patch.is_moved(o)));
+        }
+    }
+    for (space, mut objects) in spaces {
+        let Some(s) = store(d, space) else { continue };
+        let mut at = out.len();
+        let mut last: Vec<Handle> = Vec::new();
+        for e in s.iter() {
+            // Those still waiting for the objects above them.
+            for p in out.iter_mut().skip(at) {
+                p.above.push(e.handle);
+            }
+            while out.get(at).is_some_and(|p| p.above.len() >= AROUND) {
+                at += 1;
+            }
+            if let Some((entity, moved)) = objects.remove(&e.handle) {
+                out.push(Placed { space, entity, moved, under: last.iter().rev().copied().collect(), above: Vec::new() });
+            } else if objects.is_empty() && at == out.len() {
+                break;
+            }
+            if last.len() == AROUND {
+                last.remove(0);
+            }
+            last.push(e.handle);
+        }
+    }
+    out
 }
 
 /// An object from its entries. One whose shape does not read is passed over, and one whose look

@@ -33,6 +33,8 @@ pub struct EntityStore {
     next_chunk: u32,
     /// This state of the entities ([`EntityStore::content_token`]). Not part of [`PartialEq`].
     token: u64,
+    /// Where a co-editing room keeps these entities ([`EntityStore::home`]). Not part of [`PartialEq`].
+    home: Option<Arc<str>>,
 }
 
 impl Default for EntityStore {
@@ -43,6 +45,7 @@ impl Default for EntityStore {
             len: 0,
             next_chunk: 0,
             token: next_token(),
+            home: None,
         }
     }
 }
@@ -68,6 +71,15 @@ impl EntityStore {
     /// under it. Not part of [`PartialEq`]: equal stores can have different tokens.
     pub fn content_token(&self) -> u64 {
         self.token
+    }
+    /// The name a co-editing room keeps these entities under, when it is not the name of the
+    /// layout or block they are in: that one was renamed since. Clones have it too. It is not
+    /// saved, and not part of [`PartialEq`].
+    pub fn home(&self) -> Option<&str> {
+        self.home.as_deref()
+    }
+    pub fn set_home(&mut self, home: Option<Arc<str>>) {
+        self.home = home;
     }
     /// The entities are about to change: a new token.
     fn edited(&mut self) {
@@ -315,7 +327,7 @@ impl EntityStore {
     pub fn sort_by_key<K: Ord>(&mut self, mut key: impl FnMut(&Entity) -> K) {
         let mut items: Vec<Arc<Entity>> = self.iter().cloned().collect();
         items.sort_by_cached_key(|e| key(e));
-        *self = EntityStore::default();
+        *self = EntityStore { home: self.home.take(), ..EntityStore::default() };
         for e in items {
             let needs_new = self.chunks.last().is_none_or(|c| c.items.len() >= CHUNK_MAX);
             if needs_new {

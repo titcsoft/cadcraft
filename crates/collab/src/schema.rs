@@ -12,7 +12,8 @@
 //! | `order:<space>` | handle → its place in the draw order ([`crate::order`]) |
 //! | `table:<table>` | key → `<place> <record as JSON>` for each layer, style, block, layout, group, … ([`crate::tables`]) |
 //!
-//! `<space>` is `m` (model space), `p:<layout>` or `b:<block>`. Loro takes no `/` and no NUL in the name of
+//! `<space>` is `m` (model space), `p:<layout's home>` or `b:<block's home>` ([`crate::homes`]): a rename
+//! changes the row alone. Loro takes no `/` and no NUL in the name of
 //! a root, so they and `%` are written `%2F`, `%00` and `%25`.
 //!
 //! A replica gives new objects handles from a lane of its own ([`lane`]), so two people who draw
@@ -20,15 +21,17 @@
 
 use cadcraft_doc::Drawing;
 
+use crate::homes;
+
 /// The CRDT schema version. A room written with another number is not opened.
-pub const SCHEMA: u32 = 1;
+pub const SCHEMA: u32 = 2;
 
 pub(crate) const META: &str = "meta";
 pub(crate) const SCHEMA_KEY: &str = "schema";
 pub(crate) const START_KEY: &str = "start";
 pub(crate) const BASE_KEY: &str = "base";
 
-/// One collection of objects: model space, a layout's paper space or a block definition.
+/// One collection of objects: model space, a layout's paper space or a block definition, by home.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub(crate) enum Space {
     Model,
@@ -38,8 +41,8 @@ pub(crate) enum Space {
 
 impl Space {
     pub fn all(d: &Drawing) -> Vec<Space> {
-        let layouts = d.layouts.iter().map(|l| Space::Layout(l.name.clone()));
-        let blocks = d.blocks.keys().map(|b| Space::Block(b.clone()));
+        let layouts = d.layouts.iter().map(|l| Space::Layout(homes::of_layout(l).into_owned()));
+        let blocks = d.blocks.iter().map(|(k, b)| Space::Block(homes::of_block(k, b).into()));
         std::iter::once(Space::Model).chain(layouts).chain(blocks).collect()
     }
 

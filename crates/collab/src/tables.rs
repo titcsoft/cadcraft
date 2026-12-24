@@ -1,9 +1,14 @@
 //! The parts of a drawing that are not objects, as rows of text: each layer, style, block,
 //! layout, group, … is one row, and so is each header variable and each single setting.
 
-use cadcraft_doc::{Drawing, HVal, Handle};
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use cadcraft_doc::{Block, Drawing, HVal, Handle, Layout};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
+
+use crate::homes;
 
 /// Header variables that say how one person works, not what the drawing is: each person in a room
 /// keeps their own.
@@ -77,8 +82,8 @@ fn read<T: DeserializeOwned>(table: &str, key: &str, text: &str) -> Option<T> {
 }
 
 /// Rows keyed by name in lower case (names are case-insensitive); a repeated name gets a number.
-fn named<'a, T: Serialize + 'a>(items: impl Iterator<Item = &'a T>, name: impl Fn(&T) -> String) -> Rows {
-    let mut seen = std::collections::HashMap::<String, usize>::new();
+fn named<'a, T: 'a>(items: impl Iterator<Item = &'a T>, name: impl Fn(&T) -> String, json: impl Fn(&T) -> String) -> Rows {
+    let mut seen = HashMap::<String, usize>::new();
     items
         .map(|x| {
             let key = name(x).to_lowercase();
@@ -94,7 +99,7 @@ macro_rules! list {
         Table {
             name: stringify!($field),
             same: |a, b| a.$field == b.$field,
-            rows: |d| named(d.$field.iter(), $name),
+            rows: |d| named(d.$field.iter(), $name, json),
             set: |d, rows| {
                 let read: Vec<_> = rows.iter().filter_map(|(k, v)| read(stringify!($field), k, v)).collect();
                 d.$field = read.into();
@@ -103,31 +108,37 @@ macro_rules! list {
     };
 }
 
+fn layout_row(l: &Layout) -> String {
+    homes::with_home(json(l), &l.entities)
+}
+
+fn block_row(b: &Block) -> String {
+    homes::with_home(json(b), &b.entities)
+}
+
 fn same_layouts(a: &Drawing, b: &Drawing) -> bool {
-    let bare = |l: &cadcraft_doc::Layout| json(l);
-    a.layouts.len() == b.layouts.len() && a.layouts.iter().zip(b.layouts.iter()).all(|(x, y)| std::ptr::eq(x, y) || bare(x) == bare(y))
+    a.layouts.len() == b.layouts.len() && a.layouts.iter().zip(b.layouts.iter()).all(|(x, y)| std::ptr::eq(x, y) || layout_row(x) == layout_row(y))
 }
 
 fn same_blocks(a: &Drawing, b: &Drawing) -> bool {
     a.blocks.len() == b.blocks.len()
-        && a.blocks
-            .iter()
-            .zip(b.blocks.iter())
-            .all(|((m, x), (n, y))| m == n && (std::sync::Arc::ptr_eq(x, y) || json(x.as_ref()) == json(y.as_ref())))
+        && a.blocks.iter().zip(b.blocks.iter()).all(|((m, x), (n, y))| m == n && (Arc::ptr_eq(x, y) || block_row(x) == block_row(y)))
 }
 
 fn set_layouts(d: &mut Drawing, rows: &Rows) {
-    let mut old: Vec<cadcraft_doc::Layout> = std::mem::take(&mut d.layouts).into();
-    let read: Vec<cadcraft_doc::Layout> = rows
+    let mut old: Vec<Layout> = std::mem::take(&mut d.layouts).into();
+    let read: Vec<Layout> = rows
         .iter()
         .filter_map(|(k, v)| {
-            let mut l: cadcraft_doc::Layout = read("layouts", k, v)?;
+            let mut l: Layout = read(homes::LAYOUTS, k, v)?;
+            let (home, own) = homes::of_row(homes::LAYOUTS, k, v)?;
             // What a layout's row does not hold: its objects, which are entries of their own, and
             // what only this session or the file knows.
-            if let Some(o) = old.iter_mut().find(|o| o.name == l.name) {
+            if let Some(o) = old.iter_mut().find(|o| homes::of_layout(o) == home.as_str()) {
                 l.entities = std::mem::take(&mut o.entities);
                 l.ucs_previous = std::mem::take(&mut o.ucs_previous);
             }
+            l.entities.set_home(own.then(|| home.into()));
             Some(l)
         })
         .collect();
@@ -136,19 +147,21 @@ fn set_layouts(d: &mut Drawing, rows: &Rows) {
 
 fn set_blocks(d: &mut Drawing, rows: &Rows) {
     let old = std::mem::take(&mut d.blocks);
+    let by_home: HashMap<&str, &Arc<Block>> = old.iter().map(|(k, b)| (homes::of_block(k, b), b)).collect();
     d.blocks = rows
         .iter()
         .filter_map(|(k, v)| {
-            let held = old.get(k.as_str());
-            if let Some(h) = held.filter(|h| json(h.as_ref()) == *v) {
+            if let Some(h) = old.get(k.as_str()).filter(|h| block_row(h) == *v) {
                 return Some((k.clone(), h.clone()));
             }
-            let mut b: cadcraft_doc::Block = read("blocks", k, v)?;
-            if let Some(h) = held {
+            let mut b: Block = read(homes::BLOCKS, k, v)?;
+            let (home, own) = homes::of_row(homes::BLOCKS, k, v)?;
+            if let Some(h) = by_home.get(home.as_str()) {
                 b.entities = h.entities.clone();
                 b.xref_stamp = h.xref_stamp;
             }
-            Some((k.clone(), std::sync::Arc::new(b)))
+            b.entities.set_home(own.then(|| home.into()));
+            Some((k.clone(), Arc::new(b)))
         })
         .collect();
 }
@@ -197,8 +210,8 @@ pub(crate) const TABLES: &[Table] = &[
     list!(layer_states, |x| x.name.clone()),
     list!(groups, |x| x.name.clone()),
     list!(constraints, |x| x.id.to_string()),
-    Table { name: "layouts", same: same_layouts, rows: |d| named(d.layouts.iter(), |l| l.name.clone()), set: set_layouts },
-    Table { name: "blocks", same: same_blocks, rows: |d| d.blocks.iter().map(|(k, b)| (k.clone(), json(b.as_ref()))).collect(), set: set_blocks },
+    Table { name: "layouts", same: same_layouts, rows: |d| named(d.layouts.iter(), |l| l.name.clone(), layout_row), set: set_layouts },
+    Table { name: "blocks", same: same_blocks, rows: |d| d.blocks.iter().map(|(k, b)| (k.clone(), block_row(b))).collect(), set: set_blocks },
     Table {
         name: "rest",
         same: |a, b| a.parametric == b.parametric && a.model_page == b.model_page && a.model_layout_flags == b.model_layout_flags,

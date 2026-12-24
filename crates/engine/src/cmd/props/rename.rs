@@ -73,24 +73,29 @@ pub(super) fn block(s: &mut Session, from: &str, to: &str) -> Result<()> {
     Arc::make_mut(&mut b).name = to.clone();
     d.blocks.insert(to.clone(), b);
     Foreign::rename_shared(&mut d.foreign, &["BLOCK_RECORD", "BLOCK", "ENDBLK"], &key, &to);
+    follow_block(d, &key, &to)
+}
+
+/// Makes everything that names block `key` name `to`.
+pub(in crate::cmd) fn follow_block(d: &mut Drawing, key: &str, to: &str) -> Result<()> {
     let uses = |k: &EntityKind| match k {
-        EntityKind::Insert(i) => i.block.eq_ignore_ascii_case(&key),
-        EntityKind::MLeader(m) => m.block.as_ref().is_some_and(|b| b.block.eq_ignore_ascii_case(&key)),
+        EntityKind::Insert(i) => i.block.eq_ignore_ascii_case(key),
+        EntityKind::MLeader(m) => m.block.as_ref().is_some_and(|b| b.block.eq_ignore_ascii_case(key)),
         _ => false,
     };
     let fix = |k: &mut EntityKind| match k {
-        EntityKind::Insert(i) => i.block = to.clone(),
-        EntityKind::MLeader(m) => m.block.iter_mut().for_each(|b| b.block = to.clone()),
+        EntityKind::Insert(i) => i.block = to.to_string(),
+        EntityKind::MLeader(m) => m.block.iter_mut().for_each(|b| b.block = to.to_string()),
         _ => {}
     };
     repoint(d, &uses, &fix)?;
-    if d.header.str("INSNAME", "").eq_ignore_ascii_case(&key) {
-        d.header.set_str("INSNAME", &to);
+    if d.header.str("INSNAME", "").eq_ignore_ascii_case(key) {
+        d.header.set_str("INSNAME", to);
     }
     for ds in &mut d.dim_styles {
         for a in [&mut ds.arrow_block, &mut ds.arrow_block1, &mut ds.arrow_block2] {
-            if a.eq_ignore_ascii_case(&key) {
-                *a = to.clone();
+            if a.eq_ignore_ascii_case(key) {
+                *a = to.to_string();
             }
         }
     }
