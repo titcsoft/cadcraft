@@ -29,7 +29,7 @@ cadcraft-fonts = { path = "crates/fonts" }
 cadcraft-render = { path = "crates/render" }
 cadcraft-io = { path = "crates/io" }
 cadcraft-engine = { path = "crates/engine" }
-# Real-time co-editing (Lanto): the CRDT document kept beside the drawing.
+# Real-time co-editing: the CRDT document kept beside the drawing.
 cadcraft-collab = { path = "crates/collab" }
 cadcraft-headless = { path = "crates/headless" }
 loro = "=1.21.2"

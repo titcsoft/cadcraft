@@ -12,9 +12,10 @@
 //! | `order:<space>` | handle → its place in the draw order ([`crate::order`]) |
 //! | `table:<table>` | key → `<place> <record as JSON>` for each layer, style, block, layout, group, … ([`crate::tables`]) |
 //!
-//! `<space>` is `m` (model space), `p:<layout's home>` or `b:<block's home>` ([`crate::homes`]): a rename
-//! changes the row alone. Loro takes no `/` and no NUL in the name of
-//! a root, so they and `%` are written `%2F`, `%00` and `%25`.
+//! `<space>` is `m` (model space), `p:<layout's home>` or `b:<block's home>` ([`crate::homes`]). The
+//! home is also the key of a layout's or block's row, and what an insert names its block by, so a
+//! rename changes the row alone. Loro takes no `/` and no NUL in the name of a root, so they and
+//! `%` are written `%2F`, `%00` and `%25`.
 //!
 //! A replica gives new objects handles from a lane of its own ([`lane`]), so two people who draw
 //! at once never use one handle for two objects.

@@ -302,9 +302,10 @@ fn a_layout_two_people_rename_at_once_stays_one_layout() {
     room.0[1].line_on("Drawing", 6.0);
     room.settle();
     assert_eq!(room.0[0].layouts().len(), layouts, "{:?}", room.0[0].layouts());
-    assert_eq!(room.0[0].on("Drawing"), Some(before + 2));
+    let name = if room.0[0].on("Drawing").is_some() { "Drawing" } else { "Sheet" };
+    assert_eq!(room.0[0].on(name), Some(before + 2));
     // The name that lost does not come back when the other one changes.
-    room.0[1].run("layout.rename", json!({"from": "Drawing", "to": "Z"}));
+    room.0[1].run("layout.rename", json!({"from": name, "to": "Z"}));
     room.settle();
     assert_eq!((room.0[0].layouts().len(), room.0[0].on("Z")), (layouts, Some(before + 2)));
     room.0[0].run("layout.delete", json!({"name": "Z"}));
@@ -334,6 +335,167 @@ fn two_people_who_make_a_layout_of_one_name_at_once_share_it() {
     }
     room.settle();
     assert_eq!(room.0[0].on("Plan"), Some(2), "{:?}", room.0[0].layouts());
+}
+
+/// A room of two with a layout of each name, which holds that many objects.
+fn layouts(names: &[(&str, usize)]) -> Room {
+    let mut room = Room::new(2);
+    for (name, objects) in names {
+        make_layout(&mut room.0[0], name, *objects);
+    }
+    room.settle();
+    room
+}
+
+fn make_layout(p: &mut Person, name: &str, objects: usize) {
+    p.run("layout.new", json!({"name": name, "viewport": false}));
+    for i in 0..objects {
+        p.line_on(name, i as f64);
+    }
+}
+
+/// How many objects each layout made for a test holds, in order, whatever its name.
+fn sizes(p: &Person) -> Vec<usize> {
+    let mut sizes: Vec<usize> = p.layouts().into_iter().map(|(_, n)| n).filter(|n| *n > 0).collect();
+    sizes.sort_unstable();
+    sizes
+}
+
+#[test]
+fn layouts_that_get_one_name_at_once_all_stay() {
+    // Both renamed.
+    let mut room = layouts(&[("A", 3), ("B", 2)]);
+    room.0[0].run("layout.rename", json!({"from": "A", "to": "X"}));
+    room.0[1].run("layout.rename", json!({"from": "B", "to": "x"}));
+    room.settle();
+    assert_eq!(sizes(&room.0[1]), [2, 3], "{:?}", room.0[1].layouts());
+    assert_eq!((room.0[1].on("X"), room.0[1].on("x (2)")), (Some(3), Some(2)));
+    // The number goes with the reason for it, whatever else changed in between.
+    room.0[1].line_on("x (2)", 9.0);
+    room.0[1].run("layout.new", json!({"name": "C", "viewport": false}));
+    room.settle();
+    room.0[1].run("layout.delete", json!({"name": "C"}));
+    room.settle();
+    room.0[0].run("layout.rename", json!({"from": "X", "to": "Y"}));
+    room.settle();
+    assert_eq!((room.0[0].on("Y"), room.0[0].on("x")), (Some(3), Some(3)), "{:?}", room.0[0].layouts());
+    // One renamed and one made.
+    for renamer in 0..2 {
+        let mut room = layouts(&[("A", 3)]);
+        room.0[renamer].run("layout.rename", json!({"from": "A", "to": "X"}));
+        make_layout(&mut room.0[1 - renamer], "X", 2);
+        room.settle();
+        assert_eq!(sizes(&room.0[1]), [2, 3], "{:?}", room.0[1].layouts());
+    }
+}
+
+#[test]
+fn undoing_a_rename_leaves_the_layout_that_has_the_old_name_now() {
+    let mut room = layouts(&[("Plan", 3)]);
+    room.0[0].run("layout.rename", json!({"from": "Plan", "to": "Sheet"}));
+    room.settle();
+    make_layout(&mut room.0[1], "Plan", 2);
+    room.settle();
+    room.0[0].undo();
+    room.settle();
+    for p in &room.0 {
+        assert_eq!((p.on("Plan"), p.on("Sheet")), (Some(2), Some(3)), "{:?}", p.layouts());
+    }
+    // The same when the other one is this person's own, and someone else drew in it.
+    let mut room = layouts(&[("Plan", 3)]);
+    room.0[0].run("layout.rename", json!({"from": "Plan", "to": "Sheet"}));
+    make_layout(&mut room.0[0], "Plan", 0);
+    room.settle();
+    room.0[1].line_on("Plan", 1.0);
+    room.settle();
+    room.0[0].undo();
+    room.0[0].undo();
+    room.settle();
+    for p in &room.0 {
+        assert_eq!((p.on("Plan"), p.on("Sheet")), (Some(1), Some(3)), "{:?}", p.layouts());
+    }
+}
+
+/// Makes the block `name` of that many new lines, which leaves an insert of it.
+fn make_block(p: &mut Person, name: &str, lines: usize) {
+    for i in 0..lines {
+        p.line(i as f64, 20.0);
+    }
+    let st = p.session.state_mut().expect("open");
+    let all = st.doc.model.handles();
+    st.selection = all[all.len() - lines..].to_vec();
+    p.run("block", json!({"name": name, "base": [0, 0]}));
+}
+
+/// How many objects each insert shows, in the order of the inserts.
+fn shows(p: &Person) -> Vec<usize> {
+    let d = p.drawing();
+    let mut shows: Vec<(cadcraft_doc::Handle, usize)> = Vec::new();
+    for e in d.model.iter() {
+        if let cadcraft_doc::EntityKind::Insert(i) = &e.kind {
+            shows.push((e.handle, d.block(&i.block).map_or(0, |b| b.entities.len())));
+        }
+    }
+    shows.sort_unstable();
+    shows.into_iter().map(|(_, n)| n).collect()
+}
+
+#[test]
+fn blocks_that_get_one_name_at_once_all_stay_and_inserts_show_their_own() {
+    // Both renamed.
+    let mut room = Room::new(2);
+    make_block(&mut room.0[0], "A", 3);
+    make_block(&mut room.0[0], "B", 2);
+    room.settle();
+    assert_eq!(shows(&room.0[1]), [3, 2]);
+    room.0[0].run("rename", json!({"table": "block", "from": "A", "to": "X"}));
+    room.0[1].run("rename", json!({"table": "block", "from": "B", "to": "X"}));
+    room.settle();
+    for p in &room.0 {
+        assert_eq!(shows(p), [3, 2]);
+        assert_eq!(p.drawing().block("X (2)").map(|b| b.entities.len()), Some(2));
+    }
+    // The number goes with the reason for it.
+    room.0[0].run("rename", json!({"table": "block", "from": "X", "to": "Y"}));
+    room.settle();
+    assert_eq!(shows(&room.0[1]), [3, 2]);
+    assert_eq!(room.0[0].drawing().block("X").map(|b| b.entities.len()), Some(2));
+    for _ in 0..2 {
+        room.0[0].undo();
+        room.settle();
+        assert_eq!((shows(&room.0[0]), shows(&room.0[1])), (vec![3, 2], vec![3, 2]));
+    }
+    // One renamed and one made.
+    let mut room = Room::new(2);
+    make_block(&mut room.0[0], "A", 3);
+    room.settle();
+    room.0[0].run("rename", json!({"table": "block", "from": "A", "to": "X"}));
+    make_block(&mut room.0[1], "X", 2);
+    room.settle();
+    let mut all = shows(&room.0[0]);
+    all.sort_unstable();
+    assert_eq!(all, [2, 3]);
+}
+
+#[test]
+fn undoing_a_rename_leaves_the_block_that_has_the_old_name_now() {
+    let mut room = Room::new(2);
+    make_block(&mut room.0[0], "A", 3);
+    room.settle();
+    room.0[0].run("rename", json!({"table": "block", "from": "A", "to": "X"}));
+    room.settle();
+    make_block(&mut room.0[1], "A", 2);
+    room.settle();
+    let before = shows(&room.0[0]);
+    room.0[0].undo();
+    room.settle();
+    for p in &room.0 {
+        assert_eq!(shows(p), before);
+        assert_eq!((p.drawing().block("A").map(|b| b.entities.len()), p.drawing().block("X").map(|b| b.entities.len())), (Some(2), Some(3)));
+    }
+    room.0[0].undo();
+    room.settle();
+    assert_eq!(room.0[1].drawing().block("A").map(|b| b.entities.len()), Some(2));
 }
 
 /// Makes the block `Door` of the first object, which leaves an insert of it.
@@ -388,6 +550,65 @@ fn redoing_an_insert_brings_back_the_block_another_person_deleted_meanwhile() {
     let d = room.0[0].drawing();
     assert_eq!(missing(d), Vec::<String>::new());
     assert_eq!(d.block("Door").map(|b| b.entities.len()), Some(1));
+}
+
+#[test]
+fn a_renamed_block_that_is_used_while_its_maker_takes_it_back_stays() {
+    let mut room = Room::new(2);
+    door(&mut room.0[0]);
+    room.0[0].run("rename", json!({"table": "block", "from": "Door", "to": "Gate"}));
+    room.settle();
+    room.0[1].run("insert", json!({"name": "Gate", "at": [9, 9]}));
+    room.0[0].undo();
+    room.0[0].undo();
+    room.settle();
+    for p in &room.0 {
+        assert_eq!(missing(p.drawing()), Vec::<String>::new());
+        assert_eq!(shows(p), [1]);
+    }
+}
+
+#[test]
+fn a_block_inside_one_that_nobody_inserts_stays() {
+    let mut room = Room::new(2);
+    make_block(&mut room.0[0], "Leaf", 2);
+    room.settle();
+    // One makes a block of the other's insert, and takes the insert of that away again.
+    let p = &mut room.0[1];
+    let insert = p.drawing().model.last().expect("an insert").handle;
+    p.session.state_mut().expect("open").selection = vec![insert];
+    p.run("block", json!({"name": "Door", "base": [0, 0]}));
+    let last = p.drawing().model.last().expect("an insert").handle;
+    p.session.state_mut().expect("open").selection = vec![last];
+    p.run("erase", json!({}));
+    room.0[0].undo();
+    room.settle();
+    for p in &room.0 {
+        assert_eq!(missing(p.drawing()), Vec::<String>::new());
+        assert_eq!(p.drawing().block("Leaf").map(|b| b.entities.len()), Some(2));
+    }
+}
+
+#[test]
+fn a_block_that_comes_back_when_its_name_is_taken_gets_another() {
+    let mut room = Room::new(2);
+    door(&mut room.0[0]);
+    room.settle();
+    room.0[0].run("rename", json!({"table": "block", "from": "Door", "to": "Gate"}));
+    room.settle();
+    room.0[1].run("insert", json!({"name": "Gate", "at": [9, 9]}));
+    for _ in 0..2 {
+        room.0[0].undo();
+        room.frame(0, 0);
+    }
+    make_block(&mut room.0[0], "Gate", 3);
+    room.settle();
+    for p in &room.0 {
+        assert_eq!(missing(p.drawing()), Vec::<String>::new());
+        let mut shows = shows(p);
+        shows.sort_unstable();
+        assert_eq!(shows, [1, 3], "{:?}", p.drawing().blocks.keys().collect::<Vec<_>>());
+    }
 }
 
 #[test]

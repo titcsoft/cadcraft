@@ -108,60 +108,87 @@ macro_rules! list {
     };
 }
 
-fn layout_row(l: &Layout) -> String {
-    homes::with_home(json(l), &l.entities)
+fn block_row(key: &str, b: &Block) -> String {
+    let record = json(b);
+    match record.strip_prefix('{').filter(|_| b.name != key) {
+        Some(rest) => format!("{{\"key\":{},{rest}", serde_json::Value::from(key)),
+        None => record,
+    }
 }
 
-fn block_row(b: &Block) -> String {
-    homes::with_home(json(b), &b.entities)
+/// Blocks have no order of their own; by home, a rename moves no row.
+fn block_rows(d: &Drawing) -> Rows {
+    let mut rows: Rows = d.blocks.iter().map(|(k, b)| (homes::of_block(k, b).into(), block_row(k, b))).collect();
+    rows.sort();
+    rows
+}
+
+/// `record`, a row of layouts or blocks, with another name.
+pub(crate) fn renamed(table: &str, record: &str, name: &str) -> Option<String> {
+    if table == homes::LAYOUTS {
+        let mut l: Layout = serde_json::from_str(record).ok()?;
+        l.name = name.into();
+        return Some(json(&l));
+    }
+    let mut b: Block = serde_json::from_str(record).ok()?;
+    b.name = name.into();
+    Some(json(&b))
 }
 
 fn same_layouts(a: &Drawing, b: &Drawing) -> bool {
-    a.layouts.len() == b.layouts.len() && a.layouts.iter().zip(b.layouts.iter()).all(|(x, y)| std::ptr::eq(x, y) || layout_row(x) == layout_row(y))
+    let same = |x: &Layout, y: &Layout| std::ptr::eq(x, y) || homes::of_layout(x) == homes::of_layout(y) && json(x) == json(y);
+    a.layouts.len() == b.layouts.len() && a.layouts.iter().zip(b.layouts.iter()).all(|(x, y)| same(x, y))
 }
 
 fn same_blocks(a: &Drawing, b: &Drawing) -> bool {
-    a.blocks.len() == b.blocks.len()
-        && a.blocks.iter().zip(b.blocks.iter()).all(|((m, x), (n, y))| m == n && (Arc::ptr_eq(x, y) || block_row(x) == block_row(y)))
+    let same = |m: &str, x: &Arc<Block>, n: &str, y: &Arc<Block>| {
+        m == n && (Arc::ptr_eq(x, y) || homes::of_block(m, x) == homes::of_block(n, y) && block_row(m, x) == block_row(n, y))
+    };
+    a.blocks.len() == b.blocks.len() && a.blocks.iter().zip(b.blocks.iter()).all(|((m, x), (n, y))| same(m, x, n, y))
 }
 
+/// Rows of layouts are keyed by home.
 fn set_layouts(d: &mut Drawing, rows: &Rows) {
-    let mut old: Vec<Layout> = std::mem::take(&mut d.layouts).into();
+    let mut old: HashMap<String, Layout> = HashMap::new();
+    for l in Vec::from(std::mem::take(&mut d.layouts)) {
+        old.entry(homes::of_layout(&l).into_owned()).or_insert(l);
+    }
     let read: Vec<Layout> = rows
         .iter()
-        .filter_map(|(k, v)| {
-            let mut l: Layout = read(homes::LAYOUTS, k, v)?;
-            let (home, own) = homes::of_row(homes::LAYOUTS, k, v)?;
+        .filter_map(|(home, v)| {
+            let mut l: Layout = read(homes::LAYOUTS, home, v)?;
             // What a layout's row does not hold: its objects, which are entries of their own, and
             // what only this session or the file knows.
-            if let Some(o) = old.iter_mut().find(|o| homes::of_layout(o) == home.as_str()) {
-                l.entities = std::mem::take(&mut o.entities);
-                l.ucs_previous = std::mem::take(&mut o.ucs_previous);
+            if let Some(o) = old.remove(home) {
+                l.entities = o.entities;
+                l.ucs_previous = o.ucs_previous;
             }
-            l.entities.set_home(own.then(|| home.into()));
+            l.entities.set_home(homes::own(home.clone(), &homes::by_layout_name(&l.name)));
             Some(l)
         })
         .collect();
     d.layouts = read.into();
 }
 
+/// Rows of blocks are keyed by home.
 fn set_blocks(d: &mut Drawing, rows: &Rows) {
     let old = std::mem::take(&mut d.blocks);
-    let by_home: HashMap<&str, &Arc<Block>> = old.iter().map(|(k, b)| (homes::of_block(k, b), b)).collect();
+    let by_home: HashMap<&str, (&String, &Arc<Block>)> = old.iter().map(|(k, b)| (homes::of_block(k, b), (k, b))).collect();
     d.blocks = rows
         .iter()
-        .filter_map(|(k, v)| {
-            if let Some(h) = old.get(k.as_str()).filter(|h| block_row(h) == *v) {
-                return Some((k.clone(), h.clone()));
+        .filter_map(|(home, v)| {
+            let was = by_home.get(home.as_str());
+            if let Some((k, h)) = was.filter(|(k, h)| block_row(k, h) == *v) {
+                return Some(((*k).clone(), (*h).clone()));
             }
-            let mut b: Block = read(homes::BLOCKS, k, v)?;
-            let (home, own) = homes::of_row(homes::BLOCKS, k, v)?;
-            if let Some(h) = by_home.get(home.as_str()) {
+            let mut b: Block = read(homes::BLOCKS, home, v)?;
+            let key = homes::name_in(v)?;
+            if let Some((_, h)) = was {
                 b.entities = h.entities.clone();
                 b.xref_stamp = h.xref_stamp;
             }
-            b.entities.set_home(own.then(|| home.into()));
-            Some((k.clone(), Arc::new(b)))
+            b.entities.set_home(homes::own(home.clone(), &key));
+            Some((key, Arc::new(b)))
         })
         .collect();
 }
@@ -210,8 +237,13 @@ pub(crate) const TABLES: &[Table] = &[
     list!(layer_states, |x| x.name.clone()),
     list!(groups, |x| x.name.clone()),
     list!(constraints, |x| x.id.to_string()),
-    Table { name: "layouts", same: same_layouts, rows: |d| named(d.layouts.iter(), |l| l.name.clone(), layout_row), set: set_layouts },
-    Table { name: "blocks", same: same_blocks, rows: |d| d.blocks.iter().map(|(k, b)| (k.clone(), block_row(b))).collect(), set: set_blocks },
+    Table {
+        name: "layouts",
+        same: same_layouts,
+        rows: |d| d.layouts.iter().map(|l| (homes::of_layout(l).into_owned(), json(l))).collect(),
+        set: set_layouts,
+    },
+    Table { name: "blocks", same: same_blocks, rows: block_rows, set: set_blocks },
     Table {
         name: "rest",
         same: |a, b| a.parametric == b.parametric && a.model_page == b.model_page && a.model_layout_flags == b.model_layout_flags,

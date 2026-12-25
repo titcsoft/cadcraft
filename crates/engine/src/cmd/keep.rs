@@ -4,7 +4,7 @@
 use std::collections::HashSet;
 use std::sync::Arc;
 
-use cadcraft_doc::{Block, Drawing};
+use cadcraft_doc::{Block, Drawing, EntityKind};
 
 use super::blocks::purge::{Kind, candidates, scan_reads_everything};
 use super::props::rename::follow_block;
@@ -18,8 +18,28 @@ fn lost<'a, T>(had: &'a [T], now: &[T], name: impl Fn(&T) -> &str) -> Vec<&'a T>
     had.iter().filter(|x| !names.contains(&name(x).to_ascii_lowercase())).collect()
 }
 
-fn lost_blocks<'a>(had: &'a Drawing, now: &Drawing) -> Vec<(&'a String, &'a Arc<Block>)> {
-    had.blocks.iter().filter(|(k, _)| !now.blocks.contains_key(k.as_str()) && now.block(k).is_none()).collect()
+/// Where a room keeps `b`, whatever its name is now ([`cadcraft_doc::EntityStore::home`]).
+fn home(b: &Block) -> &str {
+    b.entities.home().unwrap_or(&b.name)
+}
+
+/// The blocks of `had` that `now` has under another name or not at all.
+fn lost_blocks<'a>(had: &'a Drawing, now: &Drawing) -> Vec<&'a Arc<Block>> {
+    let homes: HashSet<&str> = now.blocks.values().map(|b| home(b)).collect();
+    had.blocks.values().filter(|b| now.block(&b.name).is_none() || !homes.contains(home(b))).collect()
+}
+
+/// The blocks, in lower case, that the contents of blocks name, but for those of the blocks `but`.
+fn named_in_blocks(d: &Drawing, but: impl Fn(&str) -> bool) -> HashSet<String> {
+    let mut names = HashSet::new();
+    for e in d.blocks.iter().filter(|(k, _)| !but(k)).flat_map(|(_, b)| b.entities.iter()) {
+        match &e.kind {
+            EntityKind::Insert(i) => names.insert(i.block.to_ascii_lowercase()),
+            EntityKind::MLeader(m) => m.block.as_ref().is_some_and(|b| names.insert(b.block.to_ascii_lowercase())),
+            _ => false,
+        };
+    }
+    names
 }
 
 /// Runs `$f!(kind, list)` for every table of [`KINDS`] that is a list.
@@ -57,8 +77,11 @@ pub(crate) fn remember(lost_so_far: &mut Drawing, had: &Drawing, now: &Drawing) 
     if lost_so_far.blocks.len() + blocks.len() > MAX_BLOCKS {
         lost_so_far.blocks.clear();
     }
-    for (key, block) in blocks {
-        lost_so_far.blocks.insert(key.clone(), block.clone());
+    for block in blocks {
+        // Two can have had one name, one after the other.
+        let other = lost_so_far.blocks.get(&block.name).is_some_and(|b| home(b) != home(block));
+        let key = if other { format!("{}\u{1}{}", block.name, home(block)) } else { block.name.clone() };
+        lost_so_far.blocks.insert(key, block.clone());
     }
     macro_rules! add {
         ($kind:ident, $list:ident) => {
@@ -92,20 +115,34 @@ pub(crate) fn put_back(had: &Drawing, d: &mut Arc<Drawing>) {
     let mut to = Drawing::clone(d);
     let mut changed = false;
     let mut added: HashSet<(usize, String)> = HashSet::new();
-    let home = |k: &String, b: &Block| b.entities.home().map_or_else(|| k.clone(), str::to_string);
-    for (key, block) in lost_blocks(had, d) {
-        let now = d.blocks.iter().find(|(k, b)| home(k, b) == home(key, block)).map(|(k, _)| k.clone());
-        match now {
-            Some(now) => {
-                let before = to.clone();
-                if let Err(e) = follow_block(&mut to, key, &now) {
-                    log::warn!("co-editing: {key} is now {now}: {e}");
-                }
-                changed |= to != before;
+    for block in lost_blocks(had, d) {
+        let (home, name) = (home(block), &block.name);
+        // What names a block that is gone names it by its home.
+        let mut follow = |to: &mut Drawing, from: &str, name: &str| {
+            let before = to.clone();
+            if let Err(e) = follow_block(to, from, name) {
+                log::warn!("co-editing: {from} is now {name}: {e}");
             }
-            None => {
-                to.blocks.insert(key.clone(), block.clone());
-                added.insert((0, key.to_ascii_lowercase()));
+            let any = *to != before;
+            changed |= any;
+            any
+        };
+        if let Some((now, _)) = d.blocks.iter().find(|(_, b)| self::home(b) == home) {
+            follow(&mut to, name, now);
+        } else if to.block(name).is_none() {
+            if home != name && d.block(home).is_none() {
+                follow(&mut to, home, name);
+            }
+            to.blocks.insert(name.clone(), block.clone());
+            added.insert((0, name.to_ascii_lowercase()));
+        } else if d.block(home).is_none() {
+            // Its name is another block's now.
+            let Some(free) = (2..).map(|n| format!("{name} ({n})")).find(|n| to.block(n).is_none()) else { continue };
+            if follow(&mut to, home, &free) {
+                let mut block = Block::clone(block);
+                block.entities.set_home(Some(home.into()));
+                block.name.clone_from(&free);
+                to.blocks.insert(free, Arc::new(block));
             }
         }
     }
@@ -127,6 +164,9 @@ pub(crate) fn put_back(had: &Drawing, d: &mut Arc<Drawing>) {
                 unused.extend(candidates(&to, kind).into_iter().map(|n| (i, n.to_ascii_lowercase())).filter(|n| added.contains(n)));
             }
         }
+        // One that only a block nobody inserts names counts as unused; that block needs it still.
+        let named = named_in_blocks(&to, |name| added.contains(&(0, name.to_ascii_lowercase())));
+        unused.retain(|(i, name)| *i != 0 || !named.contains(name));
         if unused.is_empty() {
             break;
         }
