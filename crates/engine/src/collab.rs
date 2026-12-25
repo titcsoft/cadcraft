@@ -98,6 +98,20 @@ impl Session {
         (spec.undoable && self.collab_read_only()).then_some(READ_ONLY)
     }
 
+    /// Before a command, an undo or a redo: what the last one renamed keeps its place in the room
+    /// ([`Replica::settle_names`]), in the step back that is made now too. Commands can follow each
+    /// other without a sync between them. A LISP routine makes one step, at its end.
+    pub(crate) fn collab_settle_names(&mut self) {
+        if self.lisp_groups_undo() {
+            return;
+        }
+        let Some(st) = self.docs.get_mut(self.active) else { return };
+        let editing = st.block_edit.is_some() || st.doc.refedit.is_some();
+        if let Some(room) = self.rooms.iter().find(|r| r.doc == st.uid && !editing && !r.read_only && r.stopped.is_none()) {
+            room.replica.settle_names(&mut st.doc);
+        }
+    }
+
     /// Where this person is in `doc`.
     pub fn collab_presence(&self, doc: u64) -> Option<Presence> {
         self.room(doc)?;

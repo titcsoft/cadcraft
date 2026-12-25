@@ -498,6 +498,51 @@ fn undoing_a_rename_leaves_the_block_that_has_the_old_name_now() {
     assert_eq!(room.0[1].drawing().block("A").map(|b| b.entities.len()), Some(2));
 }
 
+#[test]
+fn undoing_one_of_two_renames_made_at_once_makes_no_third_block_or_layout() {
+    // Which rename the room takes depends on ids drawn at random.
+    for _ in 0..12 {
+        let mut room = Room::new(2);
+        for (name, n) in [("A", 3), ("B", 2)] {
+            make_block(&mut room.0[0], name, n);
+            make_layout(&mut room.0[0], name, n);
+        }
+        room.settle();
+        let start = shows(&room.0[0]);
+        let rename = |p: &mut Person, from: &str, to: &str| {
+            p.run("rename", json!({"table": "block", "from": from, "to": to}));
+            p.run("layout.rename", json!({"from": from, "to": to}));
+        };
+        rename(&mut room.0[0], "A", "X");
+        rename(&mut room.0[1], "B", "X");
+        rename(&mut room.0[1], "A", "Y");
+        room.settle();
+        for who in [1, 1, 0, 1] {
+            room.0[who].undo();
+            room.settle();
+            for p in &room.0 {
+                assert_eq!(sizes(p), [2, 3], "{:?}", p.layouts());
+                assert_eq!(p.drawing().blocks.keys().filter(|k| !k.starts_with('*')).count(), 2, "{:?}", p.drawing().blocks.keys());
+                assert_eq!(shows(p), start);
+            }
+        }
+    }
+}
+
+#[test]
+fn a_person_stays_on_their_layout_when_its_name_goes_to_another() {
+    let mut room = layouts(&[("A", 3), ("B", 2)]);
+    for (who, name) in [(0, "A"), (1, "B")] {
+        room.0[who].run("layout.rename", json!({"from": name, "to": "X"}));
+        room.0[who].run("layout.set", json!({"name": "X"}));
+    }
+    room.settle();
+    for (p, size) in room.0.iter().zip([3, 2]) {
+        let cadcraft_doc::Space::Paper(name) = &p.session.state().unwrap().space else { panic!("on the Model tab") };
+        assert_eq!(p.on(name), Some(size), "{name}");
+    }
+}
+
 /// Makes the block `Door` of the first object, which leaves an insert of it.
 fn door(p: &mut Person) {
     p.select_nth(0);

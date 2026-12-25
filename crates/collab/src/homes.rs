@@ -311,8 +311,21 @@ pub(crate) fn own(home: String, default: &str) -> Option<Arc<str>> {
     (home != default).then(|| home.into())
 }
 
+/// Whether `d` has the layouts and blocks of `before` under the names they had. Quick, as it runs
+/// before every command.
+fn no_other_names(before: &Drawing, d: &Drawing) -> bool {
+    let same = |a: &EntityStore, b: &EntityStore| a.home() == b.home() && same_objects(a, b);
+    before.layouts.len() == d.layouts.len()
+        && before.blocks.len() == d.blocks.len()
+        && before.layouts.iter().zip(d.layouts.iter()).all(|(a, b)| std::ptr::eq(a, b) || a.name == b.name && same(&a.entities, &b.entities))
+        && before.blocks.iter().zip(d.blocks.iter()).all(|((m, a), (n, b))| m == n && (Arc::ptr_eq(a, b) || same(&a.entities, &b.entities)))
+}
+
 /// Gives the layouts and blocks of `d` their homes. `before` is the drawing as the document has it.
 pub(crate) fn settle_all(before: &Drawing, d: &mut Arc<Drawing>) {
+    if no_other_names(before, d) {
+        return;
+    }
     let (in_layouts, in_blocks) = (settle(&layouts(before), &layouts(d)), settle(&blocks(before), &blocks(d)));
     if let Some(homes) = in_layouts {
         let same = d.layouts.iter().zip(&homes).all(|(l, h)| of_layout(l) == h.as_str());
