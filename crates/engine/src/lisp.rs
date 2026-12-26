@@ -886,6 +886,17 @@ impl Session {
         Some(label)
     }
 
+    /// The drawings a routine running in `doc` can go back to, at its end or by U and REDO in it.
+    pub(crate) fn lisp_goes_back_to(lisp: &mut LispState, doc: u64) -> impl Iterator<Item = &mut Arc<Drawing>> {
+        let before = lisp.run.as_mut().filter(|r| r.uid == doc).and_then(|r| r.before.as_mut());
+        let steps = Some(&mut lisp.steps).filter(|s| s.uid == doc);
+        let steps = steps.into_iter().flat_map(|s| {
+            let took = s.undo.iter_mut().chain(&mut s.redo).map(|s| &mut s.doc);
+            took.chain(s.base.as_mut().map(|(d, _)| d))
+        });
+        before.map(|(d, _)| d).into_iter().chain(steps)
+    }
+
     /// Why U may not take back the running routine's last step: it would undo a REFCLOSE Save
     /// that already wrote an xref's file ([`crate::cmd::blocks::refedit::undo_barrier`]).
     pub(crate) fn lisp_undo_barrier(&self) -> Option<String> {
