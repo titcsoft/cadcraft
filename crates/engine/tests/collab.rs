@@ -530,6 +530,33 @@ fn undoing_one_of_two_renames_made_at_once_makes_no_third_block_or_layout() {
 }
 
 #[test]
+fn undoing_one_of_two_renames_a_script_made_makes_no_third_block() {
+    for _ in 0..12 {
+        let mut room = Room::new(2);
+        for (name, n) in [("A", 3), ("B", 2)] {
+            make_block(&mut room.0[0], name, n);
+        }
+        room.settle();
+        let start = shows(&room.0[0]);
+        room.0[0].run("rename", json!({"table": "block", "from": "A", "to": "X"}));
+        let rename = |from: &str, to: &str| format!("(command \"_.-rename\" \"block\" \"{from}\" \"{to}\")\n");
+        room.0[1].run("script", json!({"text": rename("B", "X") + &rename("A", "Y")}));
+        assert!(room.0[1].drawing().block("Y").is_some(), "the script ran");
+        // Both are written before either hears of the other.
+        for who in 0..2 {
+            room.frame(who, 0);
+        }
+        room.settle();
+        room.0[1].undo();
+        room.settle();
+        for p in &room.0 {
+            assert_eq!(p.drawing().blocks.keys().filter(|k| !k.starts_with('*')).count(), 2, "{:?}", p.drawing().blocks.keys());
+            assert_eq!(shows(p), start);
+        }
+    }
+}
+
+#[test]
 fn a_person_stays_on_their_layout_when_its_name_goes_to_another() {
     let mut room = layouts(&[("A", 3), ("B", 2)]);
     for (who, name) in [(0, "A"), (1, "B")] {
