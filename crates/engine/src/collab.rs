@@ -170,7 +170,8 @@ impl Session {
         }
         let before = st.doc.clone();
         let steps = st.undo.iter_mut().chain(&mut st.redo).map(|s| &mut s.doc);
-        let applied = room.replica.apply(&mut st.doc, steps.chain(running))?;
+        let routine = Self::lisp_goes_back_to(&mut self.lisp, room.doc);
+        let applied = room.replica.apply(&mut st.doc, steps.chain(running).chain(routine))?;
         if applied.changed {
             remember(&mut room.lost, &before, &st.doc);
             room.came_in = true;

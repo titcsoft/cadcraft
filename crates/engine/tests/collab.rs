@@ -86,8 +86,8 @@ impl Room {
         }
         p.session.collab_sync();
         assert_eq!(p.session.collab_stopped(p.doc), None);
-        // What a command under way has drawn so far is not in the room.
-        let check = if p.session.running.is_some() { None } else { p.session.collab_check(p.doc) };
+        // What a command or routine under way has drawn so far is not in the room.
+        let check = if p.session.running.is_some() || p.session.lisp_running() { None } else { p.session.collab_check(p.doc) };
         assert_eq!(check, None, "person {i} is not in step with the document");
         let Some(update) = p.link.take_local() else { return false };
         for (j, other) in self.0.iter_mut().enumerate() {
@@ -170,6 +170,38 @@ fn undo_takes_back_only_your_own_work() {
     room.0[0].session.redo().expect("redoes").expect("a step");
     room.settle();
     assert_eq!(room.0[1].len(), 4);
+}
+
+/// Each way back a routine has: its own undo step, U in it, and U past its start.
+#[test]
+fn a_routine_that_waited_takes_back_only_your_own_work() {
+    let line = "(command \"_.line\" \"1,1\" \"2,2\" \"\")";
+    for (code, ran, undone) in [
+        (format!("(progn {line} (getstring))"), 2, 1),
+        (format!("(progn {line} {line} (getstring) (command \"_.u\"))"), 2, 1),
+        (format!("(progn (command \"_.u\") {line} (getstring))"), 1, 0),
+    ] {
+        let mut room = Room::new(2);
+        room.0[1].line(5.0, 5.0);
+        room.settle();
+        let start = room.0[1].len();
+        room.0[1].session.lisp_eval(&code, false, false, Vec::new()).expect("starts");
+        assert!(room.0[1].session.lisp_running(), "{code} waits");
+        room.0[0].line(7.0, 7.0);
+        room.frame(0, 0);
+        room.frame(1, 1);
+        room.0[1].session.cmdline("z").expect("answers");
+        assert!(!room.0[1].session.lisp_running(), "{code} ends");
+        room.settle();
+        for p in &room.0 {
+            assert_eq!(p.len(), start + ran, "{code}");
+        }
+        room.0[1].undo();
+        room.settle();
+        for p in &room.0 {
+            assert_eq!(p.len(), start + undone, "{code}: the other person's line stays");
+        }
+    }
 }
 
 #[test]
