@@ -8,14 +8,16 @@
 //!
 //! Undo stays the drawing's own stack of earlier drawings. What others write goes into every one
 //! of them too, so a step back takes back only what this person did, and leaves an object alone
-//! once someone else has changed it since.
+//! once someone else has changed it since. A layer, style or block that objects still name when
+//! someone deletes it, or takes back making it, is put back.
 
 use std::sync::Arc;
 
 use cadcraft_collab::Replica;
 pub use cadcraft_collab::{Error, Link, Presence, SCHEMA};
-use cadcraft_doc::{Handle, Space};
+use cadcraft_doc::{Drawing, Handle, Space};
 
+use crate::cmd::keep::{nothing, put_back, remember};
 use crate::{CommandSpec, DocState, EngineError, Result, Session};
 
 /// Undo steps a drawing in a room keeps: others' changes go into each.
@@ -29,6 +31,11 @@ pub(crate) struct Room {
     replica: Replica,
     read_only: bool,
     stopped: Option<String>,
+    /// The layers, styles, linetypes and blocks that were deleted or renamed: something may still
+    /// come in that names one, or name it again after a step back or forward ([`put_back`]).
+    lost: Drawing,
+    /// Whether something came in since the last look at what names them.
+    came_in: bool,
 }
 
 fn refused(e: &Error) -> EngineError {
@@ -48,11 +55,11 @@ impl Session {
             return Err(EngineError::Other("close the Block Editor or REFEDIT before sharing the drawing".into()));
         }
         let left_out = cadcraft_collab::left_out(&st.doc);
-        let replica = Replica::seed(link, &st.doc).map_err(|e| refused(&e))?;
+        let replica = Replica::seed(link, &mut st.doc).map_err(|e| refused(&e))?;
         let first = replica.first_handle();
         Arc::make_mut(&mut st.doc).handseed = first;
         let doc = st.uid;
-        self.rooms.push(Room { doc, replica, read_only: false, stopped: None });
+        self.rooms.push(Room { doc, replica, read_only: false, stopped: None, lost: nothing(), came_in: false });
         Ok(left_out)
     }
 
@@ -66,7 +73,7 @@ impl Session {
         self.docs.push(st);
         self.active = self.docs.len() - 1;
         self.doc_epoch += 1;
-        self.rooms.push(Room { doc, replica, read_only: false, stopped: None });
+        self.rooms.push(Room { doc, replica, read_only: false, stopped: None, lost: nothing(), came_in: false });
         Ok(self.active)
     }
 
@@ -89,6 +96,20 @@ impl Session {
     /// Why `spec` can't run on the active drawing.
     pub(crate) fn collab_refusal(&self, spec: &CommandSpec) -> Option<&'static str> {
         (spec.undoable && self.collab_read_only()).then_some(READ_ONLY)
+    }
+
+    /// Before a command, an undo or a redo: what the last one renamed keeps its place in the room
+    /// ([`Replica::settle_names`]), in the step back that is made now too. Commands can follow each
+    /// other without a sync between them. A LISP routine makes one step, at its end.
+    pub(crate) fn collab_settle_names(&mut self) {
+        if self.lisp_groups_undo() {
+            return;
+        }
+        let Some(st) = self.docs.get_mut(self.active) else { return };
+        let editing = st.block_edit.is_some() || st.doc.refedit.is_some();
+        if let Some(room) = self.rooms.iter().find(|r| r.doc == st.uid && !editing && !r.read_only && r.stopped.is_none()) {
+            room.replica.settle_names(&mut st.doc);
+        }
     }
 
     /// Where this person is in `doc`.
@@ -130,7 +151,17 @@ impl Session {
                     st.revision += 1;
                 }
             } else {
-                room.replica.flush(&st.doc)?;
+                // First, so that a block renamed here is not taken for a deleted one.
+                room.replica.settle_names(&mut st.doc);
+                if room.came_in || !Arc::ptr_eq(&st.doc, room.replica.synced()) {
+                    room.came_in = false;
+                    // A step back can take away a layer, style or block another person has used
+                    // since.
+                    put_back(room.replica.synced(), &mut st.doc);
+                    put_back(&room.lost, &mut st.doc);
+                    remember(&mut room.lost, room.replica.synced(), &st.doc);
+                }
+                room.replica.flush(&mut st.doc)?;
             }
         }
         let running = [&mut self.running, &mut self.suspended].into_iter().flatten().filter(|_| i == self.active).map(|r| &mut r.before);
@@ -141,6 +172,8 @@ impl Session {
         let steps = st.undo.iter_mut().chain(&mut st.redo).map(|s| &mut s.doc);
         let applied = room.replica.apply(&mut st.doc, steps.chain(running))?;
         if applied.changed {
+            remember(&mut room.lost, &before, &st.doc);
+            room.came_in = true;
             st.follow_layout(&before);
             let gone = |h: &Handle| applied.removed.contains(h);
             st.selection.retain(|h| !gone(h));

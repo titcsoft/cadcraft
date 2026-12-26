@@ -37,6 +37,7 @@ impl Session {
         if let Some(why) = self.collab_refusal(spec) {
             return Err(EngineError::Disabled(spec.id.into(), why.into()));
         }
+        self.collab_settle_names();
         let before = self.state().ok().map(|s| (s.doc.clone(), s.selection.clone(), s.uid));
         let editing = self.state().is_ok_and(|s| s.block_edit.is_some());
         let run = spec.run;
@@ -115,6 +116,7 @@ impl Session {
         if let Some(label) = self.lisp_take_back(false) {
             return Ok(Some(label));
         }
+        self.collab_settle_names();
         let st = self.state_mut()?;
         if let Some(why) = st.undo.last().and_then(|snap| cmd::blocks::refedit::undo_barrier(&st.doc, &snap.doc)) {
             return Err(EngineError::Other(why));
@@ -132,6 +134,7 @@ impl Session {
         if let Some(label) = self.lisp_take_back(true) {
             return Ok(Some(label));
         }
+        self.collab_settle_names();
         let st = self.state_mut()?;
         let Some(snap) = st.redo.pop() else { return Ok(None) };
         let cur = st.swap_in(snap);

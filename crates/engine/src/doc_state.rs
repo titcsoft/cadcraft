@@ -140,17 +140,20 @@ impl DocState {
     }
     /// After undo/redo replaced the drawing (`before` is the one shown until then): if the current
     /// layout no longer exists, follow it to its other name when it was renamed (same tab order,
-    /// a name `before` did not have), else go to the Model tab.
+    /// a name `before` did not have), else go to the Model tab. In a co-editing room the layout can
+    /// have got another name while its old one is another layout's now.
     pub(crate) fn follow_layout(&mut self, before: &Drawing) {
         let Space::Paper(name) = &self.space else { return };
-        if self.doc.layouts.iter().any(|l| l.name == *name) {
+        let old = before.layouts.iter().find(|l| l.name == *name);
+        let home = |l: &cadcraft_doc::Layout| l.entities.home().map_or_else(|| l.name.to_lowercase(), str::to_string);
+        let same = old.map(home).and_then(|old| self.doc.layouts.iter().find(|l| home(l) == old));
+        if same.map_or_else(|| self.doc.layouts.iter().any(|l| l.name == *name), |l| l.name == *name) {
             return;
         }
-        let renamed = before
-            .layouts
-            .iter()
-            .find(|l| l.name == *name)
-            .and_then(|old| self.doc.layouts.iter().find(|l| l.tab_order == old.tab_order && !before.layouts.iter().any(|b| b.name == l.name)));
+        let renamed = same.or_else(|| {
+            let old = old?;
+            self.doc.layouts.iter().find(|l| l.tab_order == old.tab_order && !before.layouts.iter().any(|b| b.name == l.name))
+        });
         match renamed.map(|l| Space::Paper(l.name.clone())) {
             Some(to) => {
                 let from = self.space.clone();

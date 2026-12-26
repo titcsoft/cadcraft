@@ -175,12 +175,12 @@ pub fn import(file: &[u8], limits: &Limits) -> Result<Imported, Error> {
     too_big(file, limits)?;
     let (file, limits) = (file.to_vec(), *limits);
     bounded(&limits, move || {
-        let drawing = Arc::new(read(&file)?);
+        let mut drawing = Arc::new(read(&file)?);
         check_size(&drawing, &limits)?;
         let mut left_out = cadcraft_collab::left_out(&drawing);
         left_out.extend(drawing.read_notes.iter().cloned());
         let link = Link::new();
-        Replica::seed(link.clone(), &drawing).map_err(room)?;
+        Replica::seed(link.clone(), &mut drawing).map_err(room)?;
         let hash = sha256(&file);
         link.set_base(&hash).map_err(room)?;
         let snapshot = link.snapshot().map_err(room)?;

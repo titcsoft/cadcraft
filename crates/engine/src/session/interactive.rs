@@ -211,6 +211,7 @@ impl Session {
         }
         match spec.interactive {
             Some(factory) => {
+                self.collab_settle_names();
                 let machine = guard::Guarded::create(spec.id, factory, self)?;
                 let st = self.state()?;
                 let before = st.doc.clone();
