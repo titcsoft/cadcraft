@@ -205,6 +205,25 @@ fn a_routine_that_waited_takes_back_only_your_own_work() {
 }
 
 #[test]
+fn a_routine_that_changed_nothing_leaves_undo_and_redo_alone() {
+    let mut room = Room::new(2);
+    room.0[1].line(5.0, 5.0);
+    room.0[1].undo();
+    room.settle();
+    room.0[1].session.lisp_eval("(getstring)", false, false, Vec::new()).expect("starts");
+    room.0[0].line(7.0, 7.0);
+    room.settle();
+    let steps = |p: &Person| p.session.state().map(|st| (st.undo.len(), st.redo.len())).expect("open");
+    let before = steps(&room.0[1]);
+    room.0[1].session.cmdline("z").expect("answers");
+    assert!(!room.0[1].session.lisp_running());
+    assert_eq!(steps(&room.0[1]), before);
+    room.0[1].session.redo().expect("redoes").expect("a step");
+    room.settle();
+    assert_eq!(room.0[0].len(), 4, "both lines are there");
+}
+
+#[test]
 fn undo_leaves_an_object_someone_else_changed_since() {
     let mut room = Room::new(2);
     room.0[0].select_nth(0);

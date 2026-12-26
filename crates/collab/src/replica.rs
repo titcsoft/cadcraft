@@ -406,14 +406,15 @@ impl Replica {
         applied.changed = self.patch_synced(Arc::make_mut(&mut synced), &patch);
         self.synced = synced.clone();
         let placed = placed(&synced, &patch);
+        let was = d.clone();
         if same {
             *d = synced.clone();
         } else {
             self.patch_step(Arc::make_mut(d), &patch, &placed);
         }
-        // Steps can share one drawing; keep them shared.
-        let mut done: HashMap<*const Drawing, Arc<Drawing>> = HashMap::new();
-        let mut held = Vec::new();
+        // Steps can share one drawing, with each other and with `d`; keep them shared.
+        let mut done: HashMap<*const Drawing, Arc<Drawing>> = HashMap::from([(Arc::as_ptr(&was), d.clone())]);
+        let mut held = vec![was];
         for h in history {
             let at = Arc::as_ptr(h);
             if let Some(to) = done.get(&at) {
