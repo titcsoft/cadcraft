@@ -337,6 +337,7 @@ impl Session {
         if self.lisp.active {
             return Err(crate::EngineError::Other("a LISP routine is already running".into()));
         }
+        self.collab_settle_names();
         self.lisp.active = true;
         let st = self.state()?;
         let before = Some((st.doc.clone(), st.selection.clone()));
