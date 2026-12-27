@@ -1,7 +1,7 @@
 //! Files into rooms and back.
 
 use cadcraft_collab::Link;
-use cadcraft_headless::{Error, Limits, export, import, isolated, media_refs, open};
+use cadcraft_headless::{Error, Limits, export, import, isolated, media_refs, open, to_pdf};
 use cadcraft_io::{SaveOptions, Version};
 
 const APARTMENT: &[u8] = include_bytes!("../../../examples/apartment.dxf");
@@ -67,6 +67,24 @@ fn a_dwg_that_is_saved_as_a_newer_version_says_so_beforehand() {
     let out = export(&room.snapshot, &room.media, &Limits::default()).expect("export");
     assert_eq!(&out[..6], b"AC1018");
     assert!(room.lost_on_save.iter().any(|l| l.contains("written as a DWG of 2004")), "{:?}", room.lost_on_save);
+}
+
+/// How many pages a PDF has.
+fn pages(pdf: &[u8]) -> usize {
+    pdf.windows(9).filter(|w| w == b"/MediaBox").count()
+}
+
+#[test]
+fn a_drawing_is_drawn_as_a_pdf_without_its_empty_layouts() {
+    isolated();
+    for file in [APARTMENT.to_vec(), dwg(Version::R2013)] {
+        let drawing = cadcraft_io::read(&file, if file.starts_with(b"AC10") { "a.dwg" } else { "a.dxf" }).expect("read");
+        let pdf = to_pdf(&file, &Limits::default()).expect("draw");
+        assert!(pdf.starts_with(b"%PDF"));
+        let empty = drawing.layouts.iter().filter(|l| l.entities.len() == 0).count();
+        assert_eq!(pages(&pdf), 1 + drawing.layouts.len() - empty);
+    }
+    assert_eq!(to_pdf(b"%PDF-1.7", &Limits::default()).expect_err("not a drawing"), Error::UnknownFormat);
 }
 
 #[test]
