@@ -1,7 +1,8 @@
 //! Files into rooms and back.
 
 use cadcraft_collab::Link;
-use cadcraft_headless::{Error, FileType, Limits, export, import, isolated, media_refs, open};
+use cadcraft_headless::{Error, Limits, export, import, isolated, media_refs, open};
+use cadcraft_io::{SaveOptions, Version};
 
 const APARTMENT: &[u8] = include_bytes!("../../../examples/apartment.dxf");
 
@@ -9,7 +10,7 @@ const APARTMENT: &[u8] = include_bytes!("../../../examples/apartment.dxf");
 fn a_dxf_goes_into_a_room_and_comes_back_whole() {
     let room = import(APARTMENT, &Limits::default()).expect("import");
     assert_eq!(media_refs(&room.snapshot).expect("refs"), [room.media[0].0.clone()]);
-    let out = export(&room.snapshot, &room.media, FileType::Dxf, &Limits::default()).expect("export");
+    let out = export(&room.snapshot, &room.media, &Limits::default()).expect("export");
     let before = cadcraft_io::read(APARTMENT, "a.dxf").expect("read");
     let after = cadcraft_io::read(&out, "a.dxf").expect("read back");
     // What a DXF does not hold exactly is not the room's doing.
@@ -30,7 +31,7 @@ fn an_edit_made_in_the_room_is_in_the_exported_file() {
     s.collab_join(link.clone(), "Room").expect("join");
     s.execute("circle", &serde_json::json!({"center": [1234.0, 567.0], "radius": 89.0})).expect("circle");
     s.collab_sync();
-    let out = export(&link.snapshot().expect("snapshot"), &room.media, FileType::Dxf, &Limits::default()).expect("export");
+    let out = export(&link.snapshot().expect("snapshot"), &room.media, &Limits::default()).expect("export");
     let after = cadcraft_io::read(&out, "a.dxf").expect("read back");
     let circles = after
         .model
@@ -40,16 +41,32 @@ fn an_edit_made_in_the_room_is_in_the_exported_file() {
     assert_eq!(circles, 1);
 }
 
-#[test]
-fn a_dwg_goes_into_a_room_and_comes_out_as_either() {
-    isolated();
+/// The apartment as a DWG of `version`.
+fn dwg(version: Version) -> Vec<u8> {
     let drawing = cadcraft_io::read(APARTMENT, "a.dxf").expect("read");
-    let dwg = cadcraft_io::write(&drawing, "a.dwg").expect("write a DWG");
-    let room = import(&dwg, &Limits::default()).expect("import");
-    for (as_type, name) in [(FileType::Dxf, "b.dxf"), (FileType::Dwg, "b.dwg")] {
-        let out = export(&room.snapshot, &room.media, as_type, &Limits::default()).expect("export");
-        assert_eq!(cadcraft_io::read(&out, name).expect("read back").model.len(), drawing.model.len());
-    }
+    let opts = SaveOptions { version: Some(version), ..SaveOptions::default() };
+    cadcraft_io::write_with(&drawing, "a.dwg", &opts).expect("write a DWG")
+}
+
+#[test]
+fn a_dwg_goes_into_a_room_and_comes_out_as_a_dwg_of_its_version() {
+    isolated();
+    let file = dwg(Version::R2013);
+    let room = import(&file, &Limits::default()).expect("import");
+    let out = export(&room.snapshot, &room.media, &Limits::default()).expect("export");
+    assert_eq!(out[..6], file[..6]);
+    let (before, after) = (cadcraft_io::read(&file, "a.dwg").expect("read"), cadcraft_io::read(&out, "a.dwg").expect("read back"));
+    assert_eq!(after.model.len(), before.model.len());
+    assert!(room.lost_on_save.is_empty(), "{:?}", room.lost_on_save);
+}
+
+#[test]
+fn a_dwg_that_is_saved_as_a_newer_version_says_so_beforehand() {
+    isolated();
+    let room = import(&dwg(Version::R2000), &Limits::default()).expect("import");
+    let out = export(&room.snapshot, &room.media, &Limits::default()).expect("export");
+    assert_eq!(&out[..6], b"AC1018");
+    assert!(room.lost_on_save.iter().any(|l| l.contains("written as a DWG of 2004")), "{:?}", room.lost_on_save);
 }
 
 #[test]
@@ -71,6 +88,6 @@ fn an_export_without_its_base_is_an_error() {
 #[test]
 fn a_room_exports_the_same_file_each_time() {
     let room = import(APARTMENT, &Limits::default()).expect("import");
-    let out = || export(&room.snapshot, &room.media, FileType::Dxf, &Limits::default()).expect("export");
+    let out = || export(&room.snapshot, &room.media, &Limits::default()).expect("export");
     assert!(out() == out());
 }
