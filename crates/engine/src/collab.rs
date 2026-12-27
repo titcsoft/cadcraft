@@ -164,7 +164,11 @@ impl Session {
                 room.replica.flush(&mut st.doc)?;
             }
         }
-        let running = [&mut self.running, &mut self.suspended].into_iter().flatten().filter(|_| i == self.active).map(|r| &mut r.before);
+        let running = [&mut self.running, &mut self.suspended]
+            .into_iter()
+            .flatten()
+            .filter(|r| r.doc_uid == room.doc)
+            .flat_map(|r| [&mut r.before, &mut r.started]);
         if let Some(extra) = st.undo.len().checked_sub(ROOM_UNDO) {
             st.undo.drain(..extra);
         }
