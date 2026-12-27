@@ -8,6 +8,8 @@
 //! [`export`] reads a room's snapshot as a person joining does and writes a file of the type the
 //! room came from, a DXF or a DWG. [`Imported::lost_on_save`] says beforehand what that file lacks.
 //!
+//! [`to_pdf`] draws a file with no room, for a server's previews.
+//!
 //! A room holds what CADCraft can edit. What it keeps of a file only to write it back (other
 //! programs' objects, dictionaries, page setup records) is not in it, so the room names the file
 //! it came from by its SHA-256 (the room's *base*). [`import`] hands that file back for the server
@@ -24,7 +26,8 @@ use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
 use cadcraft_collab::{Link, Replica, difference};
-use cadcraft_doc::{Drawing, EntityKind};
+use cadcraft_doc::{Drawing, EntityKind, Space};
+use cadcraft_io::pdf::{MAX_PAGES, PdfOptions, pdf_sheets};
 use cadcraft_io::{SaveOptions, Version};
 use sha2::Digest as _;
 
@@ -192,6 +195,30 @@ fn join(snapshot: &[u8]) -> Result<(Arc<Drawing>, Link), Error> {
     link.import(snapshot).map_err(room)?;
     let (_, drawing) = Replica::join(link.clone()).map_err(room)?;
     Ok((drawing, link))
+}
+
+/// Draws a DXF or DWG file as a PDF: the model fitted to a page, then each layout on its own
+/// paper, without the ones that have nothing on them.
+pub fn to_pdf(file: &[u8], limits: &Limits) -> Result<Vec<u8>, Error> {
+    too_big(file, limits)?;
+    let (file, limits) = (file.to_vec(), *limits);
+    bounded(&limits, move || {
+        let drawing = read(&file)?;
+        check_size(&drawing, &limits)?;
+        let mut layouts: Vec<_> = drawing.layouts.iter().collect();
+        layouts.sort_by_key(|l| l.tab_order);
+        let sheets = layouts.into_iter().map(|l| (Space::Paper(l.name.clone()), &l.entities));
+        let mut spaces: Vec<Space> = std::iter::once((Space::Model, &drawing.model))
+            .chain(sheets)
+            .filter(|(space, entities)| entities.iter().any(|e| !Drawing::is_sheet_viewport(space, e)))
+            .map(|(space, _)| space)
+            .take(MAX_PAGES)
+            .collect();
+        if spaces.is_empty() {
+            spaces.push(Space::Model);
+        }
+        pdf_sheets(&drawing, &spaces, &PdfOptions { compress: true, ..PdfOptions::default() }).map_err(|e| Error::Write(e.to_string()))
+    })
 }
 
 /// Writes a DXF or DWG file (told apart by its bytes) into a new room.
