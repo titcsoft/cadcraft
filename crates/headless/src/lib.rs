@@ -5,7 +5,8 @@
 //! person's seed does. Before the snapshot is returned it is read back and compared with the
 //! drawing that was written (the gate): a drawing the room would hold differently is refused.
 //!
-//! [`export`] reads a room's snapshot as a person joining does and writes a DXF or a DWG.
+//! [`export`] reads a room's snapshot as a person joining does and writes a file of the type the
+//! room came from, a DXF or a DWG. [`Imported::lost_on_save`] says beforehand what that file lacks.
 //!
 //! A room holds what CADCraft can edit. What it keeps of a file only to write it back (other
 //! programs' objects, dictionaries, page setup records) is not in it, so the room names the file
@@ -23,7 +24,8 @@ use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
 use cadcraft_collab::{Link, Replica, difference};
-use cadcraft_doc::Drawing;
+use cadcraft_doc::{Drawing, EntityKind};
+use cadcraft_io::{SaveOptions, Version};
 use sha2::Digest as _;
 
 pub const SCHEMA: u32 = cadcraft_collab::SCHEMA;
@@ -44,13 +46,6 @@ impl Default for Limits {
     fn default() -> Self {
         Limits { max_input: 64 << 20, max_objects: 500_000, deadline: Duration::from_secs(90) }
     }
-}
-
-/// What [`export`] writes.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum FileType {
-    Dxf,
-    Dwg,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -92,6 +87,8 @@ pub struct Imported {
     pub media: Media,
     /// What people in the room don't see of the file.
     pub left_out: Vec<String>,
+    /// What the file held that a file written from the room lacks.
+    pub lost_on_save: Vec<String>,
 }
 
 /// Says that this process exists only to run one of these calls and is contained by its parent, so
@@ -139,19 +136,46 @@ fn check_size(d: &Drawing, limits: &Limits) -> Result<(), Error> {
     Ok(())
 }
 
-/// The name to read `file` under, by what it holds.
+const DXF: &str = "room.dxf";
+const DWG: &str = "room.dwg";
+
+/// The name to read or write `file` under, by what it holds.
 fn sniff(file: &[u8]) -> Option<&'static str> {
     if file.starts_with(b"AC10") {
-        return Some("room.dwg");
+        return Some(DWG);
     }
     if file.starts_with(b"AutoCAD Binary DXF") {
-        return Some("room.dxf");
+        return Some(DXF);
     }
     // An ASCII DXF is lines of group codes and values, the first code 0 (a section) or 999 (a
     // comment).
     let head = file.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(file);
     let line = head.split(|b| *b == b'\n').next().unwrap_or_default().trim_ascii();
-    matches!(line, b"0" | b"999").then_some("room.dxf")
+    matches!(line, b"0" | b"999").then_some(DXF)
+}
+
+/// The version a DWG says it is of; `None` for one older than CADCraft writes.
+fn version_of(dwg: &[u8]) -> Option<Version> {
+    std::str::from_utf8(dwg.get(..6)?).ok().and_then(Version::parse)
+}
+
+/// What `file`, a DWG, loses when `d`, read from it, is written again.
+fn lost_in_dwg(file: &[u8], d: &Drawing) -> Result<Vec<String>, Error> {
+    let (written, left_out) = cadcraft_io::write_noted(d, DWG, &SaveOptions::default()).map_err(|e| Error::Write(e.to_string()))?;
+    let mut lost: Vec<String> = left_out.iter().map(|(kind, count)| format!("{count} {kind}: a DWG is written without them")).collect();
+    lost.extend(cadcraft_io::dwg_notes(d));
+    let version = version_of(&written).unwrap_or_default();
+    if version < Version::R2007 {
+        let spaces = std::iter::once(&d.model).chain(d.layouts.iter().map(|l| &l.entities)).chain(d.blocks.values().map(|b| &b.entities));
+        let leaders = spaces.flat_map(|s| s.iter()).filter(|e| matches!(e.kind, EntityKind::MLeader(_))).count();
+        if leaders > 0 {
+            lost.push(format!("{leaders} multileaders: a DWG older than 2007 holds them as leaders with text"));
+        }
+    }
+    if version_of(file) != Some(version) {
+        lost.push(format!("the file's version: it is written as a DWG of {}", version.year()));
+    }
+    Ok(lost)
 }
 
 fn read(file: &[u8]) -> Result<Drawing, Error> {
@@ -179,6 +203,10 @@ pub fn import(file: &[u8], limits: &Limits) -> Result<Imported, Error> {
         check_size(&drawing, &limits)?;
         let mut left_out = cadcraft_collab::left_out(&drawing);
         left_out.extend(drawing.read_notes.iter().cloned());
+        let mut lost_on_save = drawing.read_notes.clone();
+        if sniff(&file) == Some(DWG) {
+            lost_on_save.extend(lost_in_dwg(&file, &drawing)?);
+        }
         let link = Link::new();
         Replica::seed(link.clone(), &mut drawing).map_err(room)?;
         let hash = sha256(&file);
@@ -188,7 +216,7 @@ pub fn import(file: &[u8], limits: &Limits) -> Result<Imported, Error> {
         if let Some(d) = difference(&drawing, &back) {
             return Err(Error::Gate(d));
         }
-        Ok(Imported { snapshot, schema: SCHEMA, media: vec![(hash, Arc::new(file))], left_out })
+        Ok(Imported { snapshot, schema: SCHEMA, media: vec![(hash, Arc::new(file))], left_out, lost_on_save })
     })
 }
 
@@ -215,17 +243,17 @@ pub fn open(snapshot: &[u8], media: &[(String, Arc<Vec<u8>>)]) -> Result<Drawing
     Ok(drawing)
 }
 
-/// Writes a room's snapshot as a file. Every hash the room refers to must be in `media`.
-pub fn export(snapshot: &[u8], media: &[(String, Arc<Vec<u8>>)], as_type: FileType, limits: &Limits) -> Result<Vec<u8>, Error> {
+/// Writes a room's snapshot as a file of its base's type. Every hash the room refers to must be in
+/// `media`.
+pub fn export(snapshot: &[u8], media: &[(String, Arc<Vec<u8>>)], limits: &Limits) -> Result<Vec<u8>, Error> {
     too_big(snapshot, limits)?;
     let (snapshot, media, limits) = (snapshot.to_vec(), media.to_vec(), *limits);
     bounded(&limits, move || {
         let drawing = open(&snapshot, &media)?;
         check_size(&drawing, &limits)?;
-        let name = match as_type {
-            FileType::Dxf => "room.dxf",
-            FileType::Dwg => "room.dwg",
-        };
+        let base = media_refs(&snapshot)?;
+        let base = media.iter().find(|(hash, _)| base.contains(hash));
+        let name = base.and_then(|(_, file)| sniff(file)).unwrap_or(DXF);
         cadcraft_io::write(&drawing, name).map_err(|e| Error::Write(e.to_string()))
     })
 }
