@@ -81,7 +81,7 @@ fn a_drawing_is_drawn_as_a_pdf_without_its_empty_layouts() {
         let drawing = cadcraft_io::read(&file, if file.starts_with(b"AC10") { "a.dwg" } else { "a.dxf" }).expect("read");
         let pdf = to_pdf(&file, &Limits::default()).expect("draw");
         assert!(pdf.starts_with(b"%PDF"));
-        let empty = drawing.layouts.iter().filter(|l| l.entities.len() == 0).count();
+        let empty = drawing.layouts.iter().filter(|l| l.entities.is_empty()).count();
         assert_eq!(pages(&pdf), 1 + drawing.layouts.len() - empty);
     }
     assert_eq!(to_pdf(b"%PDF-1.7", &Limits::default()).expect_err("not a drawing"), Error::UnknownFormat);

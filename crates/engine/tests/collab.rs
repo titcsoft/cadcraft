@@ -1,7 +1,7 @@
 //! Co-editing: sessions joined by the bytes their links hand out, as the room server relays them.
 
-use cadcraft_engine::Session;
 use cadcraft_engine::collab::Link;
+use cadcraft_engine::{Accept, EngineError, Input, Interactive, Prompt, Session, Step};
 use serde_json::json;
 
 struct Person {
@@ -265,6 +265,39 @@ fn a_command_under_way_sends_nothing_until_it_ends_and_loses_nothing_that_arrive
     room.0[0].session.cancel();
     room.settle();
     room.0[0].session.undo().expect("undoes");
+    room.settle();
+    assert_eq!(room.0[1].len(), 3, "the seeded two and the other person's line");
+}
+
+/// A command whose next input fails inside.
+struct Breaks;
+
+impl Interactive for Breaks {
+    fn name(&self) -> &'static str {
+        "LINE"
+    }
+    fn prompt(&self, _: &Session) -> Prompt {
+        Prompt::new("Next", Accept::TEXT)
+    }
+    fn input(&mut self, _: &mut Session, _: Input) -> Result<Step, EngineError> {
+        Err(EngineError::Internal("line".into(), "broken".into()))
+    }
+}
+
+#[test]
+fn a_command_that_breaks_puts_back_your_drawing_and_keeps_what_arrived_meanwhile() {
+    let mut room = Room::new(2);
+    let p = &mut room.0[0].session;
+    p.start("line").expect("starts");
+    p.cmdline("0,0").expect("a point");
+    p.cmdline("5,5").expect("a point");
+    room.0[1].line(2.0, 2.0);
+    room.frame(1, usize::MAX);
+    room.frame(0, usize::MAX);
+    let p = &mut room.0[0].session;
+    p.running.as_mut().expect("runs").machine = Box::new(Breaks);
+    p.input(Input::Text("x".into())).expect_err("breaks");
+    assert!(p.running.is_none());
     room.settle();
     assert_eq!(room.0[1].len(), 3, "the seeded two and the other person's line");
 }

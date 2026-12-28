@@ -120,7 +120,7 @@ pub(crate) fn put_back(had: &Drawing, d: &mut Arc<Drawing>) {
         // What names a block that is gone names it by its home.
         let mut follow = |to: &mut Drawing, from: &str, name: &str| {
             let before = to.clone();
-            if let Err(e) = follow_block(to, from, name) {
+            if let Err(e) = follow_block(to, from, name, &|n| n.eq_ignore_ascii_case(from)) {
                 log::warn!("co-editing: {from} is now {name}: {e}");
             }
             let any = *to != before;
