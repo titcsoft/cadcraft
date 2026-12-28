@@ -399,6 +399,17 @@ pub trait Interactive: Send {
     /// While this command waited, the parameter `old` of the drawing `was` got the name `new`.
     fn parameter_named(&mut self, _was: &Drawing, _old: &str, _new: &str) {}
 
+    /// The earlier drawings this command keeps: those its own Undo goes back to, and one it puts on
+    /// the undo stack when it ends. In a shared drawing they take in what others change while it
+    /// waits ([`crate::collab`]), so that going back leaves that alone.
+    fn goes_back_to(&mut self) -> Vec<&mut std::sync::Arc<Drawing>> {
+        Vec::new()
+    }
+
+    /// While this command waited, others wrote or deleted `objects` of the shared drawing, now `d`.
+    /// One that keeps single objects for its Undo takes these from `d`, so that Undo leaves them alone.
+    fn others_wrote(&mut self, _d: &Drawing, _objects: &std::collections::HashSet<Handle>) {}
+
     fn name(&self) -> &'static str;
     fn prompt(&self, s: &Session) -> Prompt;
     fn input(&mut self, s: &mut Session, i: Input) -> Result<Step>;

@@ -192,6 +192,7 @@ fn snapshot(cur: &Drawing, other: &Drawing, c: &Comparison, folders: &Folders) -
     // A drawing of its own: the handles it takes below must not move the open drawing's floor.
     let mut d = cur.clone();
     d.detach_floor();
+    d.leave_lane();
     // Its objects are all in model space: it opens there, whatever tab the drawing was saved on.
     d.header.set_i64("TILEMODE", 1);
     if folders.here.is_some() {

@@ -881,7 +881,7 @@ pub(super) struct PeditM {
     /// (with those polylines and their Decurve record) for Undo.
     pub(super) multi: Vec<Handle>,
     pub(super) msel: SelectPhase,
-    pub(super) mundo: Vec<(cadcraft_doc::Drawing, Vec<Handle>, HashMap<Handle, Vec<PolyVertex>>)>,
+    pub(super) mundo: Vec<(std::sync::Arc<cadcraft_doc::Drawing>, Vec<Handle>, HashMap<Handle, Vec<PolyVertex>>)>,
     /// Multiple: splines accepted at the convert question, waiting for the precision that turns
     /// them into straight segments.
     pub(super) msplines: Vec<Handle>,
@@ -955,6 +955,21 @@ impl PeditM {
 }
 
 impl Interactive for PeditM {
+    fn others_wrote(&mut self, d: &Drawing, objects: &HashSet<Handle>) {
+        if let Some(h) = self.h.filter(|h| objects.contains(h)) {
+            super::take_written(self.history.iter_mut().map(|(k, _)| (h, k)), d, objects);
+            self.original = None;
+        }
+        for straight in self.mundo.iter_mut().map(|(_, _, m)| m).chain([&mut self.morig]) {
+            straight.retain(|h, _| !objects.contains(h));
+        }
+        for (_, joined, _) in &mut self.joined {
+            joined.forget(|h| objects.contains(&h));
+        }
+    }
+    fn goes_back_to(&mut self) -> Vec<&mut std::sync::Arc<cadcraft_doc::Drawing>> {
+        self.mundo.iter_mut().map(|(d, ..)| d).collect()
+    }
     fn group_named(&mut self, old: &str, new: Option<&str>) {
         for (_, _, ties) in &mut self.joined {
             match new {

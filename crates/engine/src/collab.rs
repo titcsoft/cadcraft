@@ -57,7 +57,7 @@ impl Session {
         let left_out = cadcraft_collab::left_out(&st.doc);
         let replica = Replica::seed(link, &mut st.doc).map_err(|e| refused(&e))?;
         let first = replica.first_handle();
-        Arc::make_mut(&mut st.doc).handseed = first;
+        Arc::make_mut(&mut st.doc).take_lane(first);
         let doc = st.uid;
         self.rooms.push(Room { doc, replica, read_only: false, stopped: None, lost: nothing(), came_in: false });
         Ok(left_out)
@@ -66,6 +66,10 @@ impl Session {
     /// Opens the drawing `link` holds and co-edits it. Returns its index in [`Session::docs`].
     pub fn collab_join(&mut self, link: Link, title: &str) -> Result<usize> {
         let (replica, drawing) = Replica::join(link).map_err(|e| refused(&e))?;
+        // What waits for input goes on in the drawing shown, and would go back to its own there.
+        if self.running.is_some() || self.lisp_waiting() {
+            self.cancel();
+        }
         let mut st = DocState::new(Arc::unwrap_or_clone(drawing), title, None);
         // The replica compares by address first; start from the drawing it holds.
         st.saved = st.doc.clone();
@@ -168,7 +172,7 @@ impl Session {
             .into_iter()
             .flatten()
             .filter(|r| r.doc_uid == room.doc)
-            .flat_map(|r| [&mut r.before, &mut r.started]);
+            .flat_map(|r| [&mut r.before, &mut r.started].into_iter().chain(r.machine.goes_back_to()));
         if let Some(extra) = st.undo.len().checked_sub(ROOM_UNDO) {
             st.undo.drain(..extra);
         }
@@ -188,6 +192,9 @@ impl Session {
             }
             st.revision += 1;
             self.doc_epoch += 1;
+            for r in [&mut self.running, &mut self.suspended].into_iter().flatten().filter(|r| r.doc_uid == room.doc) {
+                r.machine.others_wrote(&st.doc, &applied.written);
+            }
         }
         if !busy && let Some(st) = self.docs.get_mut(i) {
             // The room keeps the drawing: closing it loses nothing the page has not been told of.

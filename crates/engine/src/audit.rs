@@ -328,8 +328,12 @@ fn all_handles(d: &Drawing) -> HashSet<Handle> {
 /// the limit. Reporting it would repeat the same repair on every audit, so it is not an issue.
 /// Such a handle is left out of the maximum too, or the largest handle would hide every ordinary
 /// one behind it and the seed would never be repaired past them.
+///
+/// In a shared drawing the objects others drew are left out as well: past them the seed would be in
+/// the lane of one of them ([`Drawing::lane`]), and both would give out the same handles.
 fn handseed(d: &mut Drawing, out: &mut Vec<Issue>) {
-    let Some(max) = each_entity(d).map(|e| e.handle).filter(|h| h.0 < cadcraft_doc::HANDLE_LIMIT).max() else { return };
+    let own = |h: &Handle| h.0 < cadcraft_doc::HANDLE_LIMIT && !d.is_anothers(*h);
+    let Some(max) = each_entity(d).map(|e| e.handle).filter(own).max() else { return };
     if max.0 >= d.handseed {
         out.push(issue(
             "handseed",

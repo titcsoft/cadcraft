@@ -20,6 +20,8 @@ pub struct Applied {
     pub changed: bool,
     /// Objects others deleted: selections and prompts must let go of them.
     pub removed: Vec<Handle>,
+    /// Objects others wrote or deleted.
+    pub written: HashSet<Handle>,
 }
 
 type Places<K> = HashMap<K, String>;
@@ -400,7 +402,7 @@ impl Replica {
             check_schema(&self.link)?;
         }
         let patch = self.read(&changed);
-        let mut applied = Applied { changed: false, removed: Vec::new() };
+        let mut applied = Applied::default();
         let same = Arc::ptr_eq(d, &self.synced);
         let mut synced = self.synced.clone();
         applied.changed = self.patch_synced(Arc::make_mut(&mut synced), &patch);
@@ -427,6 +429,7 @@ impl Replica {
             done.insert(at, h.clone());
         }
         applied.removed = patch.objects.iter().filter(|o| !o.again && o.entity.is_none()).map(|o| o.handle).collect();
+        applied.written = patch.objects.iter().filter(|o| !o.again).map(|o| o.handle).collect();
         Ok(applied)
     }
 
@@ -478,7 +481,7 @@ impl Replica {
                 *s = new;
             }
         }
-        d.handseed = self.first_handle();
+        d.take_lane(self.first_handle());
         d
     }
 

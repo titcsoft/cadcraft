@@ -171,11 +171,11 @@ fn in_blocks(d: &Drawing, taken: &[Taken], editing: Option<&str>) -> HashSet<Han
 }
 
 /// Whether `t` can come back: it is not in the drawing (OOPS again, or an undo brought it back),
-/// its handle is one the drawing has given out, a reference being edited in place (REFEDIT)
+/// its handle is one the drawing or another person in it has given out, a reference being edited in place (REFEDIT)
 /// doesn't keep it out, and its layout, layer and block are still there.
 fn can_return(d: &Drawing, t: &Taken) -> bool {
     let h = t.entity.handle;
-    d.gave_out(h)
+    (d.gave_out(h) || d.is_anothers(h))
         && d.entity(h).is_none()
         && !crate::cmd::blocks::refedit::locked(d, h)
         && d.space(&t.space).is_some()

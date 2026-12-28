@@ -1,5 +1,6 @@
 //! Co-editing: sessions joined by the bytes their links hand out, as the room server relays them.
 
+use cadcraft_doc::EntityKind;
 use cadcraft_engine::collab::Link;
 use cadcraft_engine::{Accept, EngineError, Input, Interactive, Prompt, Session, Step};
 use serde_json::json;
@@ -60,21 +61,29 @@ impl Room {
         let mut session = Session::new();
         session.execute("circle", &json!({"center": [0, 0], "radius": 5})).expect("circle");
         session.execute("line", &json!({"points": [[0, 0], [10, 0]]})).expect("line");
+        Room::of(session, people)
+    }
+
+    /// `session` shares its drawing with `people - 1` others.
+    fn of(mut session: Session, people: usize) -> Room {
         let link = Link::new();
         session.collab_seed(link.clone()).expect("seeds");
         let doc = session.state().expect("open").uid;
         let mut room = Room(vec![Person { session, link, doc, inbox: Vec::new() }]);
-        let snapshot = room.0[0].link.snapshot().expect("snapshot");
-        room.0[0].link.take_local();
         for _ in 1..people {
-            let link = Link::new();
-            link.import(&snapshot).expect("imports");
-            let mut session = Session::empty();
-            let i = session.collab_join(link.clone(), "Room").expect("joins");
-            let doc = session.docs[i].uid;
-            room.0.push(Person { session, link, doc, inbox: Vec::new() });
+            room.join(Session::empty());
         }
+        room.0[0].link.take_local();
         room
+    }
+
+    /// One more person opens the drawing in `session`, before anybody else changed it.
+    fn join(&mut self, mut session: Session) {
+        let link = Link::new();
+        link.import(&self.0[0].link.snapshot().expect("snapshot")).expect("imports");
+        let i = session.collab_join(link.clone(), "Room").expect("joins");
+        let doc = session.docs[i].uid;
+        self.0.push(Person { session, link, doc, inbox: Vec::new() });
     }
 
     /// One frame of person `i`: what they did goes out, `take` of what waits for them comes in.
@@ -142,6 +151,25 @@ fn two_people_who_draw_at_once_never_share_a_handle() {
 }
 
 #[test]
+fn two_people_who_draw_after_an_audit_never_share_a_handle() {
+    let mut room = Room::new(2);
+    for p in &mut room.0 {
+        p.line(3.0, 3.0);
+    }
+    room.settle();
+    for p in &mut room.0 {
+        p.run("audit", json!({"fix": true}));
+    }
+    for i in 0..5 {
+        for p in &mut room.0 {
+            p.line(f64::from(i), 9.0);
+        }
+    }
+    room.settle();
+    assert_eq!(room.0[0].len(), 14);
+}
+
+#[test]
 fn moving_an_object_and_changing_its_layer_at_once_keeps_both() {
     let mut room = Room::new(2);
     room.0[1].run("layer.new", json!({"name": "Walls"}));
@@ -154,7 +182,7 @@ fn moving_an_object_and_changing_its_layer_at_once_keeps_both() {
     let d = &room.0[0].session.state().expect("open").doc;
     let e = d.model.iter().next().expect("the circle");
     assert_eq!(e.common.layer, "Walls");
-    assert!(matches!(&e.kind, cadcraft_doc::EntityKind::Circle(c) if c.center.x == 7.0), "{:?}", e.kind);
+    assert!(matches!(&e.kind, EntityKind::Circle(c) if c.center.x == 7.0), "{:?}", e.kind);
 }
 
 #[test]
@@ -201,6 +229,204 @@ fn a_routine_that_waited_takes_back_only_your_own_work() {
         for p in &room.0 {
             assert_eq!(p.len(), start + undone, "{code}: the other person's line stays");
         }
+    }
+}
+
+/// Where the lines of model space start.
+fn starts(d: &cadcraft_doc::Drawing) -> Vec<(f64, f64)> {
+    d.model.iter().filter_map(|e| if let EntityKind::Line(l) = &e.kind { Some((l.a.x, l.a.y)) } else { None }).collect()
+}
+
+/// The Undo option of a command that goes on after each of its edits.
+#[test]
+fn undo_inside_a_command_leaves_what_another_person_did_meanwhile() {
+    // The command, what is typed until it waits after an edit, and what ends it after its U.
+    let commands: [(&str, &[&str], &[&str]); 6] = [
+        ("offset", &["2", "8,0", "8,1"], &[""]),
+        ("trim", &["8,0"], &[""]),
+        ("mocoro", &["8,0", "", "0,0", "M", "3,3"], &["X"]),
+        ("fillet", &["R", "1", "M", "28,20", "20,28"], &[""]),
+        ("chamfer", &["D", "1", "1", "M", "28,20", "20,28"], &[""]),
+        ("pedit", &["M", "40,45", "", "W", "2"], &[""]),
+    ];
+    for (name, typed, end) in commands {
+        let mut room = Room::new(2);
+        room.0[0].run("line", json!({"points": [[20, 20], [30, 20]]}));
+        room.0[0].run("line", json!({"points": [[20, 20], [20, 30]]}));
+        room.0[0].run("pline", json!({"points": [[40, 40], [40, 50]]}));
+        room.settle();
+        let start = room.0[0].drawing().clone();
+        let p = &mut room.0[0].session;
+        p.set_selection(Vec::new());
+        p.start(name).expect("starts");
+        for word in typed {
+            p.cmdline(word).unwrap_or_else(|e| panic!("{name} {word}: {e}"));
+        }
+        assert!(p.running.is_some(), "{name} waits");
+        assert!(cadcraft_collab::difference(&start, room.0[0].drawing()).is_some(), "{name} edited");
+        room.0[1].line(70.0, 70.0);
+        room.0[1].select_nth(0);
+        room.0[1].run("move", json!({"from": [0, 0], "to": [0, 100]}));
+        room.frame(1, usize::MAX);
+        room.frame(0, usize::MAX);
+        for word in ["U"].iter().chain(end) {
+            room.0[0].session.cmdline(word).unwrap_or_else(|e| panic!("{name} {word}: {e}"));
+        }
+        room.0[0].session.cancel();
+        room.settle();
+        for p in &room.0 {
+            assert!(starts(p.drawing()).contains(&(70.0, 70.0)), "{name}: the line the other person drew stays");
+            let moved = |e: &cadcraft_doc::Entity| matches!(&e.kind, EntityKind::Circle(c) if c.center.y == 100.0);
+            assert!(p.drawing().model.iter().any(|e| moved(e)), "{name}: the circle stays where the other person moved it");
+            assert_eq!(p.len(), start.model.len() + 1, "{name}: its own edit is undone");
+        }
+    }
+}
+
+/// The handles of the one who edits the array can be lower or higher than those of the other.
+#[test]
+fn closing_an_array_leaves_what_another_person_drew() {
+    for save in [false, true] {
+        for editor_is_lower in [false, true] {
+            let mut room = Room::new(2);
+            room.0.sort_by_key(|p| p.drawing().handseed);
+            if !editor_is_lower {
+                room.0.reverse();
+            }
+            room.0[1].line(60.0, 60.0);
+            let circle = room.0[0].session.execute("circle", &json!({"center": [0, 40], "radius": 1})).expect("circle")["handle"].clone();
+            let array = json!({"handles": [circle], "rows": 1, "cols": 3, "colSpacing": 4});
+            let array = room.0[0].session.execute("arrayrect", &array).expect("array")["handle"].clone();
+            room.settle();
+            room.0[0].run("arrayedit", json!({"handle": array, "source": {}}));
+            room.settle();
+            room.0[1].line(70.0, 70.0);
+            room.0[0].line(80.0, 80.0);
+            room.settle();
+            room.0[0].run("arrayclose", json!({"save": save}));
+            room.settle();
+            for p in &room.0 {
+                assert_eq!(starts(p.drawing()), [(0.0, 0.0), (60.0, 60.0), (70.0, 70.0)], "save {save}, editor is lower: {editor_is_lower}");
+            }
+        }
+    }
+}
+
+/// The array was opened before the drawing was shared, so its handles are lower than anybody's.
+#[test]
+fn closing_an_array_opened_before_sharing_leaves_what_others_drew() {
+    for save in [false, true] {
+        let mut session = Session::new();
+        let circle = session.execute("circle", &json!({"center": [0, 40], "radius": 1})).expect("circle")["handle"].clone();
+        let array = json!({"handles": [circle], "rows": 1, "cols": 3, "colSpacing": 4});
+        let array = session.execute("arrayrect", &array).expect("array")["handle"].clone();
+        session.execute("arrayedit", &json!({"handle": array, "source": {}})).expect("opens");
+        let mut room = Room::of(session, 9);
+        for p in &mut room.0[1..] {
+            p.line(70.0, 70.0);
+        }
+        room.settle();
+        room.0[0].run("arrayclose", json!({"save": save}));
+        room.settle();
+        for p in &room.0 {
+            assert_eq!(starts(p.drawing()), [(70.0, 70.0); 8], "save {save}");
+        }
+    }
+}
+
+/// These commands keep the object they edit for their Undo, not the drawing.
+#[test]
+fn undo_inside_a_command_leaves_the_object_another_person_changed_meanwhile() {
+    let commands: [(&str, usize, &[&str]); 4] = [
+        ("lengthen", 1, &["DE", "2", "8,0"]),
+        ("pedit", 2, &["40,45", "W", "2"]),
+        ("textedit", 3, &["60,60", "other"]),
+        ("splinedit", 4, &["80,80", "R"]),
+    ];
+    for (name, nth, typed) in commands {
+        let mut room = Room::new(2);
+        room.0[0].run("pline", json!({"points": [[40, 40], [40, 50]]}));
+        room.0[0].run("text", json!({"at": [60, 60], "height": 2, "text": "one"}));
+        room.0[0].run("spline", json!({"fit": [[80, 80], [90, 85], [100, 80]]}));
+        room.settle();
+        let low = |p: &Person| p.drawing().model.iter().nth(nth).map(|e| cadcraft_doc::entity_bounds(p.drawing(), e, 0).min.y);
+        let start = room.0[0].drawing().clone();
+        let p = &mut room.0[0].session;
+        p.set_selection(Vec::new());
+        p.start(name).expect("starts");
+        for word in typed {
+            p.cmdline(word).unwrap_or_else(|e| panic!("{name} {word}: {e}"));
+        }
+        assert!(p.running.is_some(), "{name} waits");
+        assert!(cadcraft_collab::difference(&start, room.0[0].drawing()).is_some(), "{name} edited");
+        room.0[1].select_nth(nth);
+        room.0[1].run("move", json!({"from": [0, 0], "to": [0, 100]}));
+        room.frame(1, usize::MAX);
+        room.frame(0, usize::MAX);
+        room.0[0].session.cmdline("U").unwrap_or_else(|e| panic!("{name} U: {e}"));
+        room.0[0].session.cancel();
+        room.settle();
+        let there = low(&room.0[1]);
+        assert!(there.is_some_and(|y| y > 90.0), "{name}: it stays where the other person moved it, at {there:?}");
+        assert_eq!(low(&room.0[0]), there, "{name}");
+    }
+}
+
+/// Decurve of PEDIT Multiple puts back the vertices from before Fit, which each step of Undo keeps too.
+#[test]
+fn decurve_after_undo_leaves_the_polyline_another_person_moved_meanwhile() {
+    let mut room = Room::new(2);
+    room.0[0].run("pline", json!({"points": [[40, 40], [40, 50], [50, 50]]}));
+    room.settle();
+    let p = &mut room.0[0].session;
+    p.set_selection(Vec::new());
+    p.start("pedit").expect("starts");
+    for word in ["M", "40,45", "", "F", "W", "2"] {
+        p.cmdline(word).expect("a word");
+    }
+    room.0[1].select_nth(2);
+    room.0[1].run("move", json!({"from": [0, 0], "to": [0, 100]}));
+    room.frame(1, usize::MAX);
+    room.frame(0, usize::MAX);
+    for word in ["U", "D"] {
+        room.0[0].session.cmdline(word).expect("a word");
+    }
+    room.0[0].session.cancel();
+    room.settle();
+    for p in &room.0 {
+        let line = p.drawing().model.iter().nth(2).expect("the polyline");
+        assert!(cadcraft_doc::entity_bounds(p.drawing(), line, 0).min.y > 90.0);
+    }
+}
+
+/// Undo in a command that waits would put the drawing it started in into the room.
+#[test]
+fn joining_a_room_ends_what_waits_in_another_drawing() {
+    let mut room = Room::new(1);
+    let mut session = Session::new();
+    session.execute("line", &json!({"points": [[0, 0], [10, 0]]})).expect("line");
+    session.start("offset").expect("starts");
+    for word in ["2", "8,0", "8,1"] {
+        session.cmdline(word).expect("a word");
+    }
+    room.join(session);
+    assert!(room.0[1].session.running.is_none());
+    room.settle();
+    assert_eq!(room.0.iter().map(Person::len).collect::<Vec<_>>(), [2, 2]);
+    assert_eq!(room.0[1].session.docs[0].doc.model.len(), 2, "the OFFSET stays in its own drawing");
+}
+
+#[test]
+fn two_constraints_added_at_once_both_stay() {
+    let mut room = Room::new(2);
+    room.0[0].run("line", json!({"points": [[20, 20], [20, 30]]}));
+    room.settle();
+    let hex: Vec<String> = room.0[0].drawing().model.handles().iter().map(|h| h.hex()).collect();
+    room.0[0].run("gchorizontal", json!({"h1": hex[1]}));
+    room.0[1].run("gcvertical", json!({"h1": hex[2]}));
+    room.settle();
+    for p in &room.0 {
+        assert_eq!(p.drawing().constraints.len(), 2);
     }
 }
 
@@ -559,6 +785,69 @@ fn blocks_that_get_one_name_at_once_all_stay_and_inserts_show_their_own() {
     let mut all = shows(&room.0[0]);
     all.sort_unstable();
     assert_eq!(all, [2, 3]);
+}
+
+/// Names a command gives by counting.
+#[test]
+fn what_two_people_make_without_a_name_at_once_stays_two() {
+    let mut room = Room::new(2);
+    room.settle();
+    for (i, (cols, radius)) in [(2, 1.0), (5, 3.0)].into_iter().enumerate() {
+        let p = &mut room.0[i];
+        let circle = p.session.execute("circle", &json!({"center": [0, 40 * (i + 1)], "radius": radius})).expect("circle")["handle"].clone();
+        p.run("arrayrect", json!({"handles": [circle], "rows": 1, "cols": cols, "colSpacing": 9}));
+        p.select_nth(i);
+        let h = p.session.state().expect("open").selection[0].hex();
+        p.run("group", json!({"handles": [h]}));
+        for n in 0..=i {
+            p.select_nth(n);
+            p.run("copyclip", json!({}));
+        }
+        p.run("pasteblock", json!({"at": [20 * i, 90]}));
+    }
+    room.settle();
+    for p in &room.0 {
+        let d = p.drawing();
+        let mut arrays: Vec<_> = d
+            .blocks
+            .values()
+            .filter_map(|b| {
+                let source = d.block(&b.array.as_ref()?.source)?;
+                let radii: Vec<_> =
+                    source.entities.iter().filter_map(|e| if let EntityKind::Circle(c) = &e.kind { Some(c.radius) } else { None }).collect();
+                Some((b.entities.len(), radii))
+            })
+            .collect();
+        arrays.sort_by_key(|(items, _)| *items);
+        assert_eq!(arrays, [(2, vec![1.0]), (5, vec![3.0])]);
+        assert_eq!(d.groups.len(), 2, "{:?}", d.groups);
+        let pasted: Vec<_> = d.blocks.values().filter(|b| b.name.starts_with("A$C")).map(|b| b.entities.len()).collect();
+        assert_eq!(pasted, [1, 1]);
+    }
+}
+
+#[test]
+fn a_dimension_keeps_its_own_picture_when_two_blocks_get_one_name() {
+    let mut room = Room::new(2);
+    for (name, lines, y) in [("A", 3, 5), ("B", 2, 9)] {
+        make_block(&mut room.0[0], name, lines);
+        room.0[0].run("dimlinear", json!({"p1": [0, 0], "p2": [9, 0], "at": [0, y]}));
+        let d = room.0[0].session.doc_mut().expect("open");
+        let h = d.model.last().expect("the dimension").handle;
+        assert!(d.model.modify(h, |e| if let EntityKind::Dimension(m) = &mut e.kind {
+            m.block = Some(name.into())
+        }));
+    }
+    room.settle();
+    room.0[0].run("rename", json!({"table": "block", "from": "A", "to": "Y"}));
+    room.0[1].run("rename", json!({"table": "block", "from": "B", "to": "Y"}));
+    room.settle();
+    for p in &room.0 {
+        let d = p.drawing();
+        let block = |e: &cadcraft_doc::Entity| if let EntityKind::Dimension(m) = &e.kind { m.block.clone() } else { None };
+        let pictures: Vec<_> = d.model.iter().filter_map(|e| d.block(&block(e)?).map(|b| b.entities.len())).collect();
+        assert_eq!(pictures, [3, 2]);
+    }
 }
 
 #[test]

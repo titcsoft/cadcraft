@@ -198,7 +198,16 @@ pub fn next_name(d: &Drawing, kind: ConstraintKind) -> String {
 
 /// Next free constraint id.
 pub fn next_id(d: &Drawing) -> u32 {
-    d.constraints.iter().map(|c| c.id).max().map_or(1, |m| m.saturating_add(1))
+    free_ids(d).next().unwrap_or(u32::MAX)
+}
+
+/// The free constraint ids, first the next one: above every id in use, or in a shared drawing from
+/// a number of this person's own up ([`Drawing::first_number`]).
+pub fn free_ids(d: &Drawing) -> impl Iterator<Item = u32> + use<> {
+    let taken: HashSet<u32> = d.constraints.iter().map(|c| c.id).collect();
+    let first =
+        if d.lane() == 0 { taken.iter().max().map_or(1, |m| m.saturating_add(1)) } else { u32::try_from(d.first_number()).unwrap_or(u32::MAX) };
+    (first..=u32::MAX).filter(move |id| !taken.contains(id))
 }
 
 // ---------------- systems ----------------

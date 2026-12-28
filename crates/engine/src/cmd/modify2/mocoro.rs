@@ -226,6 +226,9 @@ impl MocoroM {
 }
 
 impl Interactive for MocoroM {
+    fn goes_back_to(&mut self) -> Vec<&mut Arc<Drawing>> {
+        self.history.iter_mut().map(|(d, _)| d).collect()
+    }
     fn name(&self) -> &'static str {
         "MOCORO"
     }

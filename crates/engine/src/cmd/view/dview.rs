@@ -279,6 +279,9 @@ impl DviewM {
 }
 
 impl Interactive for DviewM {
+    fn goes_back_to(&mut self) -> Vec<&mut std::sync::Arc<cadcraft_doc::Drawing>> {
+        self.before.iter_mut().map(|(d, _)| d).collect()
+    }
     fn name(&self) -> &'static str {
         "DVIEW"
     }

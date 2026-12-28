@@ -566,7 +566,7 @@ fn relink_tags(tags: &mut [RawTag], links: &BTreeMap<Handle, Handle>) {
 /// The groups of `file` all of whose objects were copied. One whose name is taken becomes unnamed.
 fn copy_groups(d: &mut Drawing, file: &Drawing, placed: &BTreeMap<Handle, Handle>) {
     let mut used: BTreeSet<String> = d.groups.iter().map(|g| g.name.to_ascii_uppercase()).collect();
-    let mut unnamed = 0usize;
+    let mut unnamed = d.first_number() - 1;
     for g in &file.groups {
         // A file can list objects that are gone.
         let there = g.members.iter().filter(|h| file.entity(**h).is_some());
@@ -591,7 +591,7 @@ fn copy_groups(d: &mut Drawing, file: &Drawing, placed: &BTreeMap<Handle, Handle
 /// parameters are the file's: returns how many.
 fn copy_constraints(d: &mut Drawing, src: &Drawing, placed: &BTreeMap<Handle, Handle>) -> usize {
     let mut left_out = 0;
-    let mut last = d.constraints.iter().map(|c| c.id).max().unwrap_or(0);
+    let mut ids = cadcraft_constraints::free_ids(d);
     for c in &src.constraints {
         let Some(refs) = c.refs.iter().map(|r| Some(cadcraft_doc::GeomRef { handle: *placed.get(&r.handle)?, ..*r })).collect::<Option<Vec<_>>>()
         else {
@@ -601,8 +601,8 @@ fn copy_constraints(d: &mut Drawing, src: &Drawing, placed: &BTreeMap<Handle, Ha
             left_out += 1;
             continue;
         }
-        last = last.saturating_add(1);
-        d.constraints.push(cadcraft_doc::Constraint { id: last, refs, ..c.clone() });
+        let id = ids.next().unwrap_or(u32::MAX);
+        d.constraints.push(cadcraft_doc::Constraint { id, refs, ..c.clone() });
     }
     left_out
 }
