@@ -1530,3 +1530,20 @@ fn dimension_linetype_overrides_compare_effective_names() {
     d.header.set_str("DIMLTEX2", "ByBlock");
     assert_eq!(d.dim_overrides(), serde_json::Map::from_iter([("extLinetype2".into(), serde_json::json!("ByBlock"))]));
 }
+
+#[test]
+fn a_lane_keeps_its_handles_apart_from_those_of_others() {
+    let lane = |n: u64| n << HANDLE_LANE_BITS;
+    let mut d = Drawing { handseed: lane(7), ..Drawing::default() };
+    let old = d.new_handle();
+    let mut undone = d.clone();
+    d.take_lane(lane(5));
+    assert_eq!((d.new_handle().0, d.lane()), (lane(5), 5));
+    assert_eq!(undone.new_handle().0, lane(5) + 1, "a seed from before does not count");
+    assert!(d.gave_out(Handle(lane(5))) && d.gave_out(Handle(9)));
+    assert!(!d.gave_out(Handle(lane(3))) && d.is_anothers(Handle(lane(3))) && d.is_anothers(old));
+    assert_eq!(d.first_number(), 5 * 1024 + 1);
+    d.leave_lane();
+    assert_eq!((d.lane(), d.first_number()), (0, 1));
+    assert_eq!(undone.lane(), 5);
+}

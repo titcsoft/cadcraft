@@ -2,7 +2,7 @@
 //! FLATTEN, plus the fillet/trim/extend extensions used by modify.rs (arcs, polylines,
 //! ellipses and splines).
 
-use cadcraft_doc::{Common, Entity, EntityKind, Handle, LwPolyline, MAX_BLOCK_DEPTH, Space};
+use cadcraft_doc::{Common, Drawing, Entity, EntityKind, Handle, LwPolyline, MAX_BLOCK_DEPTH, Space};
 use cadcraft_geom::{
     Arc, Ellipse, Line, Mat3, PolyVertex, Polyline, Segment, Spline, TAU, Vec2, Vec3, ccw_sweep, intersect_ext, line_circle, line_line_infinite,
     norm_angle,
@@ -96,6 +96,15 @@ fn other(m: impl Into<String>) -> EngineError {
 fn set_kind(s: &mut Session, h: Handle, k: EntityKind) -> Result<()> {
     s.doc_mut()?.modify_entity(h, |e| e.kind = k)?;
     Ok(())
+}
+
+/// Takes the objects others wrote ([`Interactive::others_wrote`]) from `d` into what a command `kept`.
+fn take_written<'a>(kept: impl Iterator<Item = (Handle, &'a mut EntityKind)>, d: &Drawing, objects: &std::collections::HashSet<Handle>) {
+    for (h, kind) in kept.filter(|(h, _)| objects.contains(h)) {
+        if let Some(e) = d.entity(h) {
+            kind.clone_from(&e.kind);
+        }
+    }
 }
 
 fn push_entity(s: &mut Session, space: &Space, common: Common, kind: EntityKind) -> Result<Handle> {

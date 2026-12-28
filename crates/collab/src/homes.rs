@@ -12,7 +12,7 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
-use cadcraft_doc::{Block, Drawing, Entity, EntityKind, EntityStore, Insert, Layout, NamedMap};
+use cadcraft_doc::{Block, Drawing, Entity, EntityKind, EntityStore, Layout, NamedMap};
 use serde::Deserialize;
 
 use crate::tables::renamed;
@@ -33,24 +33,26 @@ pub(crate) fn of_block<'a>(key: &'a str, b: &'a Block) -> &'a str {
     b.entities.home().unwrap_or(key)
 }
 
-/// The block `kind` names: that of an insert, or of a multileader's content.
+/// The block `kind` names: that of an insert, of a multileader's content or of a dimension's picture.
 pub(crate) fn block_of(kind: &EntityKind) -> Option<&str> {
     match kind {
         EntityKind::Insert(i) => Some(&i.block),
         EntityKind::MLeader(m) => m.block.as_ref().map(|b| b.block.as_str()),
+        EntityKind::Dimension(d) => d.block.as_deref(),
         _ => None,
     }
 }
 
 /// Makes `kind` name the block `name`.
 pub(crate) fn set_block(kind: &mut EntityKind, name: &str) {
-    let insert: Option<&mut Insert> = match kind {
-        EntityKind::Insert(i) => Some(i),
-        EntityKind::MLeader(m) => m.block.as_mut(),
+    let block: Option<&mut String> = match kind {
+        EntityKind::Insert(i) => Some(&mut i.block),
+        EntityKind::MLeader(m) => m.block.as_mut().map(|i| &mut i.block),
+        EntityKind::Dimension(d) => d.block.as_mut(),
         _ => None,
     };
-    if let Some(insert) = insert {
-        insert.block = name.into();
+    if let Some(block) = block {
+        *block = name.into();
     }
 }
 

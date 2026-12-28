@@ -1015,7 +1015,7 @@ impl Session {
         let steps = Some(&mut lisp.steps).filter(|s| s.uid == doc);
         let steps = steps.into_iter().flat_map(|s| {
             let took = s.undo.iter_mut().chain(&mut s.redo).map(|s| &mut s.doc);
-            took.chain(s.base.as_mut().map(|(d, _)| d))
+            took.chain(s.base.as_mut().map(|(d, _)| d)).chain(s.barrier.as_mut().map(|s| &mut s.doc))
         });
         before.map(|(d, _)| d).into_iter().chain(steps)
     }

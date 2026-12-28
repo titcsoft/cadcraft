@@ -427,6 +427,9 @@ impl GripEdit {
 }
 
 impl Interactive for GripEdit {
+    fn goes_back_to(&mut self) -> Vec<&mut Arc<Drawing>> {
+        self.undo.iter_mut().collect()
+    }
     fn name(&self) -> &'static str {
         "GRIP"
     }

@@ -139,8 +139,10 @@ pub(crate) fn paste_block(s: &mut Session, at: Vec2) -> Result<Handle> {
     let base = s.clipboard_base;
     let (mut d, renames) = paste_definitions(s, "pasteblock")?;
     let seed = d.handseed;
+    // Two people's seeds differ above the 32 bits alone.
+    let shown = if d.lane() == 0 { 0xFFFF_FFFF } else { u64::MAX };
     let name = (0..1_000_000u64)
-        .map(|i| format!("A$C{:08X}", seed.wrapping_add(i) & 0xFFFF_FFFF))
+        .map(|i| format!("A$C{:08X}", seed.wrapping_add(i) & shown))
         .find(|n| d.block(n).is_none())
         .ok_or_else(|| bad("pasteblock", "no free block name"))?;
     let mut b = Block::new(&name);

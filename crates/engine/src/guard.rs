@@ -10,7 +10,7 @@ use std::any::Any;
 use std::cell::Cell;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
-use cadcraft_doc::{Drawing, EntityKind};
+use cadcraft_doc::{Drawing, EntityKind, Handle};
 use cadcraft_geom::Vec2;
 
 use crate::cmd::Factory;
@@ -78,6 +78,14 @@ impl Interactive for Guarded {
         if self.broken.get().is_none() && catch_unwind(AssertUnwindSafe(|| self.inner.parameter_named(was, old, new))).is_err() {
             self.broken.set(Some("panic in parameter name"));
         }
+    }
+
+    fn goes_back_to(&mut self) -> Vec<&mut std::sync::Arc<Drawing>> {
+        self.inner.goes_back_to()
+    }
+
+    fn others_wrote(&mut self, d: &Drawing, objects: &std::collections::HashSet<Handle>) {
+        self.inner.others_wrote(d, objects);
     }
 
     fn name(&self) -> &'static str {

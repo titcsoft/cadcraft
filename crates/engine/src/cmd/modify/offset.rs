@@ -419,6 +419,9 @@ fn offset_options(s: &Session) -> (bool, bool) {
 }
 
 impl Interactive for OffsetM {
+    fn goes_back_to(&mut self) -> Vec<&mut std::sync::Arc<cadcraft_doc::Drawing>> {
+        self.undo.iter_mut().map(|(d, _)| d).collect()
+    }
     fn name(&self) -> &'static str {
         "OFFSET"
     }

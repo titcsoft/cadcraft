@@ -13,14 +13,15 @@
 //! | `table:<table>` | key → `<place> <record as JSON>` for each layer, style, block, layout, group, … ([`crate::tables`]) |
 //!
 //! `<space>` is `m` (model space), `p:<layout's home>` or `b:<block's home>` ([`crate::homes`]). The
-//! home is also the key of a layout's or block's row, and what an insert names its block by, so a
-//! rename changes the row alone. Loro takes no `/` and no NUL in the name of a root, so they and
-//! `%` are written `%2F`, `%00` and `%25`.
+//! home is also the key of a layout's or block's row, and what an insert, a multileader or a
+//! dimension names its block by, so a rename changes the row alone. Loro takes no `/` and no NUL in
+//! the name of a root, so they and `%` are written `%2F`, `%00` and `%25`.
 //!
 //! A replica gives new objects handles from a lane of its own ([`lane`]), so two people who draw
-//! at once never use one handle for two objects.
+//! at once never use one handle for two objects. Names given by counting (`*U1`) start from the
+//! lane too ([`Drawing::first_number`]).
 
-use cadcraft_doc::Drawing;
+use cadcraft_doc::{Drawing, HANDLE_LANE_BITS};
 
 use crate::homes;
 
@@ -106,13 +107,12 @@ pub(crate) fn parse_root(name: &str) -> Option<Root> {
     }
 }
 
-const LANE_BITS: u32 = 40;
 const LANES: u64 = 1 << 20;
 
 /// The first handle a replica gives out: 2^40 handles for each of 2^20 lanes, above any handle a
 /// drawing file reaches by counting and below [`cadcraft_doc::HANDLE_LIMIT`].
 pub(crate) fn lane(peer: u64) -> u64 {
-    (peer % LANES + 1) << LANE_BITS
+    (peer % LANES + 1) << HANDLE_LANE_BITS
 }
 
 #[cfg(test)]
@@ -133,6 +133,6 @@ mod tests {
 
     #[test]
     fn the_last_lane_ends_below_the_handle_limit() {
-        assert!(lane(LANES - 1) + (1 << LANE_BITS) < cadcraft_doc::HANDLE_LIMIT);
+        assert!(lane(LANES - 1) + (1 << HANDLE_LANE_BITS) < cadcraft_doc::HANDLE_LIMIT);
     }
 }

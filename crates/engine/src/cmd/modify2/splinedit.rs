@@ -604,6 +604,14 @@ impl SplineditM {
 }
 
 impl Interactive for SplineditM {
+    fn others_wrote(&mut self, d: &cadcraft_doc::Drawing, objects: &std::collections::HashSet<Handle>) {
+        if let Some(h) = self.h {
+            super::take_written(self.history.iter_mut().map(|k| (h, k)), d, objects);
+        }
+        for (_, joined) in &mut self.joined {
+            joined.retain(|(_, e)| !objects.contains(&e.handle));
+        }
+    }
     fn name(&self) -> &'static str {
         "SPLINEDIT"
     }

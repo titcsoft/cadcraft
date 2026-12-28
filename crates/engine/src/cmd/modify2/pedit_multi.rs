@@ -3,7 +3,7 @@
 //! precision asked next (the same count SPLINEDIT uses). Join joins the selected objects with
 //! each other.
 
-use cadcraft_doc::{Drawing, EntityKind, Handle};
+use cadcraft_doc::{EntityKind, Handle};
 use cadcraft_geom::PolyVertex;
 use serde_json::json;
 
@@ -186,7 +186,7 @@ impl PeditM {
                     "undo" | "u" => match self.mundo.pop() {
                         Some((d, multi, morig)) => {
                             // The saved drawing includes its handle seed.
-                            s.state_mut()?.restore_drawing(std::sync::Arc::new(d));
+                            s.state_mut()?.restore_drawing(d);
                             self.multi = multi;
                             self.morig = morig;
                             s.set_selection(self.multi.clone());
@@ -239,7 +239,7 @@ impl PeditM {
     /// Keep the drawing as it is for Undo (and the polylines being edited, with their Decurve
     /// record).
     fn remember(&mut self, s: &Session) -> Result<()> {
-        let d: Drawing = s.doc()?.clone();
+        let d = s.state()?.doc.clone();
         if self.mundo.len() >= MAX_UNDO {
             self.mundo.remove(0);
         }

@@ -136,24 +136,26 @@ pub(crate) fn block_renames_of(
         avoid.extend(symbols.chain(styles).filter_map(|n| Some(n.split_once('|')?.0.to_ascii_uppercase())));
     }
     // The next number to try per generated prefix: numbers below it are taken.
-    let mut next: HashMap<String, usize> = HashMap::new();
+    let mut next: HashMap<String, u64> = HashMap::new();
+    let first = d.first_number();
     for (name, b) in &src.blocks {
         let upper = name.to_ascii_uppercase();
         if upper.starts_with("*MODEL_SPACE") || upper.starts_with("*PAPER_SPACE") || out.contains_key(name) || !need(name) {
             continue;
         }
         let generated = b.anonymous || name.starts_with('*') || upper.starts_with("$TD_AUDIT_GENERATED_(") || layout_names.contains(&upper);
-        let to = if !taken.contains(&upper) {
+        // Two people can bring in a `*U1` each at once: in a shared drawing it gets a number here.
+        let to = if !taken.contains(&upper) && (d.lane() == 0 || !name.starts_with('*')) {
             name.clone()
         } else if generated || !kept.contains(&upper) {
             // A name of the user's is kept whole: `m8` becomes `m8_2`.
             let (prefix, mark, from) =
-                if generated { (name.chars().take_while(|c| !c.is_ascii_digit()).collect(), "", 1) } else { (name.clone(), "_", 2) };
+                if generated { (name.chars().take_while(|c| !c.is_ascii_digit()).collect(), "", first) } else { (name.clone(), "_", 2) };
             // With its number it fits the 255 bytes a block name may have. Names that are the
             // same up to there share one search.
             let base = format!("{}{mark}", &prefix[..prefix.floor_char_boundary(MAX_BASE)]);
             let cursor = next.entry(base.to_ascii_uppercase()).or_insert(from);
-            match (*cursor..=1_000_000)
+            match (*cursor..=from + 1_000_000)
                 .map(|i| (i, format!("{base}{i}")))
                 .find(|(_, n)| !taken.contains(&n.to_ascii_uppercase()) && !avoid.contains(&n.to_ascii_uppercase()))
             {

@@ -140,7 +140,7 @@ pub(crate) fn keep_skewed(d: &mut cadcraft_doc::Drawing, exploded: Handle, parts
     let in_plan = crate::snap::plan_z(&first.common, ins, (0.0, 1.0)).is_some();
     let objects = block_objects(d, first, &from);
     let mut at = 0;
-    let mut number = 1;
+    let mut number = d.first_number();
     for (i, rest) in left.enumerate() {
         let start = at + objects.iter().skip(at).take_while(|be| !is_skewed(be, &m)).count();
         at = start + objects.iter().skip(start).take_while(|be| is_skewed(be, &m)).count();

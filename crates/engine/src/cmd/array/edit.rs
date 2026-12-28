@@ -321,7 +321,7 @@ fn close_source(s: &mut Session, save: bool) -> Result<Value> {
     if let Some(st) = d.space(&space) {
         let fresh: Vec<Handle> = st
             .iter()
-            .filter(|e| ed.is_new(e.handle) && e.handle != ed.array && !objs.contains(&e.handle) && !refers_to(d, e, &refs))
+            .filter(|e| ed.is_new(d, e.handle) && e.handle != ed.array && !objs.contains(&e.handle) && !refers_to(d, e, &refs))
             .map(|e| e.handle)
             .collect();
         objs.extend(fresh);

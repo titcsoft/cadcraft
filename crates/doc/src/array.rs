@@ -54,16 +54,18 @@ pub struct SourceEdit {
     pub item: (u32, u32, u32),
     /// The objects placed for editing.
     pub objects: Vec<crate::Handle>,
-    /// Objects with this handle or above were drawn while editing; they join the source too.
+    /// Objects this drawing gave this handle or a higher one were drawn while editing; they join
+    /// the source too ([`SourceEdit::is_new`]).
     pub first_new: u64,
     /// Objects from before the edit whose handle is above that because they got another since.
     pub older: BTreeSet<crate::Handle>,
 }
 
 impl SourceEdit {
-    /// Whether the object with the handle `h` was drawn while editing.
-    pub fn is_new(&self, h: crate::Handle) -> bool {
-        h.0 >= self.first_new && !self.older.contains(&h)
+    /// Whether the object with the handle `h` was drawn in `d` while editing. In a shared drawing
+    /// the handles of what others draw can be higher, and `d` did not give those out.
+    pub fn is_new(&self, d: &Drawing, h: crate::Handle) -> bool {
+        h.0 >= self.first_new && d.gave_out(h) && !self.older.contains(&h)
     }
 }
 

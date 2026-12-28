@@ -57,6 +57,10 @@ pub use xclip::{ClipBoundary, MAX_CLIP_VERTICES};
 /// growth. A file's handles keep their identity, however high they are (#913, #939).
 pub const HANDLE_LIMIT: u64 = u64::MAX - 0xFFFF_FFFF;
 
+/// In a shared drawing each person takes new handles from a lane of 2^40 of their own
+/// ([`Drawing::take_lane`]).
+pub const HANDLE_LANE_BITS: u32 = 40;
+
 /// The furthest handle seed a drawing and its copies have reached ([`Drawing::handle_floor`]),
 /// counted in passes through the handle range: off the top the seed goes on at the bottom of the
 /// reserved band in the next pass. A copy left in an earlier pass (an undo step from before the
@@ -70,6 +74,8 @@ pub struct HandleFloor {
     reached: std::sync::Arc<std::sync::Mutex<(u64, u64)>>,
     /// The pass this drawing's `handseed` is in.
     pass: u64,
+    /// [`Drawing::lane`].
+    lane: std::sync::Arc<std::sync::atomic::AtomicU64>,
 }
 
 impl HandleFloor {
@@ -79,8 +85,14 @@ impl HandleFloor {
     /// The pass a new handle is taken in and the seed it starts from: this drawing's own seed,
     /// or the furthest one reached in that pass if higher; the latest pass's seed if a copy went
     /// on past the top meanwhile.
+    ///
+    /// In a shared drawing a seed outside its lane (from before it was shared) does not count.
     fn start(&self, seed: u64) -> (u64, u64) {
         let (pass, reached) = self.reached();
+        let lane = self.lane.load(std::sync::atomic::Ordering::Relaxed);
+        if lane != 0 && seed >> HANDLE_LANE_BITS != lane {
+            return (pass, reached);
+        }
         match pass.cmp(&self.pass) {
             std::cmp::Ordering::Greater => (pass, reached),
             std::cmp::Ordering::Equal => (pass, seed.max(reached)),
@@ -349,14 +361,37 @@ impl Drawing {
     /// Whether this drawing gave `h` out: it is below the seed and not one the drawing passed over
     /// because an undone copy of it had given it out.
     pub fn gave_out(&self, h: Handle) -> bool {
-        h.0 < self.handseed && !self.passed_over.iter().any(|r| r.contains(&h.0))
+        h.0 < self.handseed && !self.is_anothers(h) && !self.passed_over.iter().any(|r| r.contains(&h.0))
+    }
+    /// Whether another person of the shared drawing gave `h` out.
+    pub fn is_anothers(&self, h: Handle) -> bool {
+        self.lane() != 0 && ![0, self.lane()].contains(&(h.0 >> HANDLE_LANE_BITS))
     }
     /// Give this drawing a floor of its own, at the value it has now: for a copy that becomes a
     /// separate drawing (another document, a file written from it), so new handles in one do not
     /// move the other's.
     pub fn detach_floor(&mut self) {
         let reached = self.handle_floor.reached();
-        self.handle_floor = HandleFloor { reached: std::sync::Arc::new(std::sync::Mutex::new(reached)), pass: self.handle_floor.pass };
+        self.handle_floor = HandleFloor {
+            reached: std::sync::Arc::new(std::sync::Mutex::new(reached)),
+            pass: self.handle_floor.pass,
+            lane: std::sync::Arc::new(self.lane().into()),
+        };
+    }
+    /// From here on this drawing and its copies give out handles from `first` up, the start of a
+    /// lane ([`HANDLE_LANE_BITS`]) that nobody else in the shared drawing has.
+    pub fn take_lane(&mut self, first: u64) {
+        self.handseed = first;
+        self.handle_floor.lane.store(first >> HANDLE_LANE_BITS, std::sync::atomic::Ordering::Relaxed);
+        *self.handle_floor.reached.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = (self.handle_floor.pass, first);
+    }
+    /// This copy is a drawing of its own that nobody shares.
+    pub fn leave_lane(&mut self) {
+        self.handle_floor.lane = std::sync::Arc::default();
+    }
+    /// The lane new handles come from in a shared drawing; 0 in one that is not shared.
+    pub fn lane(&self) -> u64 {
+        self.handle_floor.lane.load(std::sync::atomic::Ordering::Relaxed)
     }
     /// The handle [`Drawing::new_handle`] gives out next (AutoCAD's `HANDSEED`), without taking it:
     /// the first one nothing holds, at or above the seed and the floor ([`Drawing::handle_floor`]);
@@ -656,12 +691,20 @@ impl Drawing {
         self.model.len() + self.layouts.iter().map(|l| l.entities.len()).sum::<usize>()
     }
 
+    /// The number that names given by counting (`*U1`) start from: 1, or in a shared drawing one
+    /// that nobody else there starts from, as two people who both count from 1 give one name to
+    /// two blocks. The starts of two lanes are at least 1024 apart.
+    pub fn first_number(&self) -> u64 {
+        (self.lane() << 10) + 1
+    }
+
     /// Next unused anonymous block name with the given prefix (e.g. `*D`).
     pub fn anonymous_block_name(&self, prefix: &str) -> String {
-        let mut i = 1usize;
+        let first = self.first_number();
+        let mut i = first;
         loop {
             let n = format!("{prefix}{i}");
-            if self.block(&n).is_none() || i > 1_000_000 {
+            if self.block(&n).is_none() || i - first > 1_000_000 {
                 return n;
             }
             i += 1;

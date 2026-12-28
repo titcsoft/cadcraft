@@ -65,10 +65,12 @@ pub(crate) fn groups_of(d: &Drawing, h: Handle) -> Vec<usize> {
     d.groups.iter().enumerate().rev().filter(|(_, g)| g.members.contains(&h)).map(|(i, _)| i).collect()
 }
 
-/// The first free unnamed group name: `*A1`, `*A2`…
+/// The first free unnamed group name: `*A1`, `*A2`… ([`Drawing::first_number`])
 fn next_unnamed(d: &Drawing) -> String {
     let used: std::collections::HashSet<String> = d.groups.iter().map(|g| g.name.to_ascii_uppercase()).collect();
-    (1..=d.groups.len() + 1).map(|n| format!("*A{n}")).find(|n| !used.contains(n)).unwrap_or_else(|| format!("*A{}", d.groups.len() + 1))
+    let first = d.first_number();
+    let last = first + d.groups.len() as u64;
+    (first..=last).map(|n| format!("*A{n}")).find(|n| !used.contains(n)).unwrap_or_else(|| format!("*A{last}"))
 }
 
 /// When entities are copied, replicate the groups of `src_groups` whose members were all copied. The

@@ -321,6 +321,9 @@ fn chamfer_cut(s: &Session) -> Result<ChamferCut> {
 }
 
 impl Interactive for FilletM {
+    fn goes_back_to(&mut self) -> Vec<&mut std::sync::Arc<cadcraft_doc::Drawing>> {
+        self.undo.iter_mut().collect()
+    }
     fn name(&self) -> &'static str {
         if self.chamfer { "CHAMFER" } else { "FILLET" }
     }
