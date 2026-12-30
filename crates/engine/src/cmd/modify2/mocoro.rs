@@ -6,10 +6,9 @@
 //! or Scale turns about the same spot on the objects. The whole command is one undo step; Undo
 //! inside it steps back one option at a time (Base included), up to the last 1000.
 
-use crate::cmd::own_undo::OwnUndo;
 use std::sync::Arc;
 
-use cadcraft_doc::{EntityKind, Handle};
+use cadcraft_doc::{Drawing, EntityKind, Handle};
 use cadcraft_geom::{Mat3, Vec2};
 use serde_json::{Value, json};
 
@@ -20,6 +19,7 @@ use crate::cmd::machines::{SelOutcome, SelectPhase, number};
 use crate::cmd::modify::{
     extents_size, refuse_ole_frames, scale_drag_factor, scale_point_unit, scale_preview_factor, selection_extents, transform_entities,
 };
+use crate::cmd::own_undo::OwnUndo;
 use crate::cmd::{bad, point_req, point_value, targets};
 use crate::prompt::Drag;
 use crate::{Accept, Input, Interactive, Prompt, Result, Session, Step};
