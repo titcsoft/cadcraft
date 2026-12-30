@@ -476,7 +476,6 @@ fn a_shared_name_leaves_every_size_alone_while_a_command_is_under_way() {
         });
         lines.take(2).collect()
     };
-    // The other person's constraint comes in while this one draws.
     let p = &mut room.0[1].session;
     p.start("line").expect("starts");
     p.cmdline("50,50").expect("a point");

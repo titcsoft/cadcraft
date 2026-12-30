@@ -50,8 +50,7 @@ fn near(a: f64, b: f64) -> bool {
     (a - b).abs() < 1e-6
 }
 
-/// A file or another person can give a parameter no name, which a geometric constraint has none of
-/// either: that is no name to part.
+/// A parameter from a file or another person can have no name: an unnamed constraint does not share it.
 #[test]
 fn a_constraint_without_a_name_shares_none() {
     let mut d = Drawing::new_metric();

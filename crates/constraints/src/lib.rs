@@ -105,8 +105,8 @@ pub struct SolveReport {
 
 // ---------------- parameters ----------------
 
-/// The expression environment: user parameters and dimensional constraint names. Of two that share a
-/// name for a while ([`part_shared_names`]), the first has it.
+/// The expression environment: user parameters and dimensional constraint names. A user
+/// parameter keeps a shared name ([`part_shared_names`]), else the constraint listed first.
 pub fn env(d: &Drawing) -> Env {
     let mut e = Env::new();
     for p in &d.parametric.parameters {

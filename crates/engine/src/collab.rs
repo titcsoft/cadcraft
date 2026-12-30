@@ -36,8 +36,8 @@ pub(crate) struct Room {
     lost: Drawing,
     /// Whether something came in since the last look at what names them.
     came_in: bool,
-    /// The drawing before what came in since names were last parted
-    /// ([`cadcraft_constraints::part_shared_names`]): not while a command is under way.
+    /// The drawing before the first change that came in since names were last parted
+    /// ([`cadcraft_constraints::part_shared_names`]), which waits for the end of a command.
     before: Option<Arc<Drawing>>,
 }
 
