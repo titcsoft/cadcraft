@@ -537,6 +537,13 @@ fn parameters_and_parametric_settings_changed_at_once_all_stay() {
         assert!(parametric.settings.infer);
         assert_eq!(parametric.settings.bar_transparency, 20);
     }
+    room.0[0].run("setvar", json!({"name": "CONSTRAINTINFER", "value": 0}));
+    room.0[1].run("constraintsettings", json!({"barTransparency": 30}));
+    room.settle();
+    for p in &room.0 {
+        let settings = &p.drawing().parametric.settings;
+        assert_eq!((settings.infer, settings.bar_transparency), (false, 30), "back at its default");
+    }
 }
 
 #[test]

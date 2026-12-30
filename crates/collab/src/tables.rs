@@ -202,9 +202,15 @@ fn set_blocks(d: &mut Drawing, rows: &Rows) {
 /// The row of each parametric setting has this before the setting's name.
 const PARAMETRIC: &str = "parametric.";
 
+/// The settings that are not at their default. A row for each default would be new to the room at a
+/// person's first change of any setting, and would take back what another person set at once.
 fn parametric_settings(d: &Drawing) -> Rows {
-    let Ok(serde_json::Value::Object(settings)) = serde_json::to_value(&d.parametric.settings) else { return Vec::new() };
-    settings.into_iter().map(|(name, v)| (format!("{PARAMETRIC}{name}"), v.to_string())).collect()
+    let json = |s: &ParametricSettings| serde_json::to_value(s).ok();
+    let (Some(serde_json::Value::Object(settings)), Some(default)) = (json(&d.parametric.settings), json(&ParametricSettings::default())) else {
+        return Vec::new();
+    };
+    let own = settings.into_iter().filter(|(name, v)| default.get(name) != Some(v));
+    own.map(|(name, v)| (format!("{PARAMETRIC}{name}"), v.to_string())).collect()
 }
 
 fn set_parametric_settings(d: &mut Drawing, rows: &Rows) {
