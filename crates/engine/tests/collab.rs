@@ -462,6 +462,67 @@ fn dimensional_constraints_added_at_once_keep_their_own_size() {
 }
 
 #[test]
+fn a_shared_name_leaves_every_size_alone_while_a_command_is_under_way() {
+    let mut room = Room::new(2);
+    room.0[0].run("line", json!({"points": [[20, 20], [20, 35]]}));
+    room.settle();
+    let hex: Vec<String> = room.0[0].drawing().model.handles().iter().map(|h| h.hex()).collect();
+    room.0[0].run("dcaligned", json!({"h1": hex[1]}));
+    room.0[1].run("dcaligned", json!({"h1": hex[2]}));
+    let lengths = |p: &Person| -> Vec<f64> {
+        let lines = p.drawing().model.iter().filter_map(|e| match &e.kind {
+            EntityKind::Line(l) => Some((l.a - l.b).len()),
+            _ => None,
+        });
+        lines.take(2).collect()
+    };
+    // The other person's constraint comes in while this one draws.
+    let p = &mut room.0[1].session;
+    p.start("line").expect("starts");
+    p.cmdline("50,50").expect("a point");
+    room.frame(0, usize::MAX);
+    room.frame(1, usize::MAX);
+    let p = &mut room.0[1].session;
+    p.cmdline("55,50").expect("a point");
+    p.cmdline("").expect("ends");
+    assert!(p.running.is_none());
+    assert_eq!(lengths(&room.0[1]), [10.0, 15.0]);
+    room.settle();
+    room.0[0].line(70.0, 70.0);
+    room.settle();
+    for p in &room.0 {
+        assert_eq!(lengths(p), [10.0, 15.0]);
+        let mut names: Vec<&str> = p.drawing().constraints.iter().map(|c| c.name.as_str()).collect();
+        names.sort_unstable();
+        assert_eq!(names, ["d1", "d2"]);
+    }
+}
+
+#[test]
+fn a_parameter_keeps_to_the_constraint_it_was_written_for() {
+    let mut room = Room::new(2);
+    room.0[0].run("line", json!({"points": [[20, 20], [20, 35]]}));
+    room.settle();
+    let hex: Vec<String> = room.0[0].drawing().model.handles().iter().map(|h| h.hex()).collect();
+    for (i, name) in [(0, "first"), (1, "second")] {
+        room.0[i].run("dcaligned", json!({"h1": hex[i + 1]}));
+        room.0[i].run("parameters", json!({"name": name, "expr": "d1*2"}));
+    }
+    room.settle();
+    let values = |room: &Room| {
+        let rows = cadcraft_constraints::parameter_table(room.0[0].drawing());
+        ["first", "second"].map(|n| rows.iter().find(|r| r.name == n).and_then(|r| r.value))
+    };
+    assert_eq!(values(&room), [Some(20.0), Some(30.0)]);
+    room.0[1].undo();
+    room.settle();
+    assert_eq!(values(&room), [Some(20.0), None]);
+    room.0[1].session.redo().expect("redoes");
+    room.settle();
+    assert_eq!(values(&room), [Some(20.0), Some(30.0)]);
+}
+
+#[test]
 fn parameters_and_parametric_settings_changed_at_once_all_stay() {
     let mut room = Room::new(2);
     room.0[0].run("parameters", json!({"name": "width", "expr": "4"}));

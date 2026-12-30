@@ -36,6 +36,9 @@ pub(crate) struct Room {
     lost: Drawing,
     /// Whether something came in since the last look at what names them.
     came_in: bool,
+    /// The drawing before what came in since names were last parted
+    /// ([`cadcraft_constraints::part_shared_names`]): not while a command is under way.
+    before: Option<Arc<Drawing>>,
 }
 
 fn refused(e: &Error) -> EngineError {
@@ -59,7 +62,7 @@ impl Session {
         let first = replica.first_handle();
         Arc::make_mut(&mut st.doc).take_lane(first);
         let doc = st.uid;
-        self.rooms.push(Room { doc, replica, read_only: false, stopped: None, lost: nothing(), came_in: false });
+        self.rooms.push(Room { doc, replica, read_only: false, stopped: None, lost: nothing(), came_in: false, before: None });
         Ok(left_out)
     }
 
@@ -77,7 +80,7 @@ impl Session {
         self.docs.push(st);
         self.active = self.docs.len() - 1;
         self.doc_epoch += 1;
-        self.rooms.push(Room { doc, replica, read_only: false, stopped: None, lost: nothing(), came_in: false });
+        self.rooms.push(Room { doc, replica, read_only: false, stopped: None, lost: nothing(), came_in: false, before: None });
         Ok(self.active)
     }
 
@@ -157,7 +160,9 @@ impl Session {
             } else {
                 // First, so that a block renamed here is not taken for a deleted one.
                 room.replica.settle_names(&mut st.doc);
-                if room.came_in || !Arc::ptr_eq(&st.doc, room.replica.synced()) {
+                // An Undo brings back the name a constraint had, too.
+                let part = room.before.is_some() || !Arc::ptr_eq(&st.doc, room.replica.synced());
+                if room.came_in || part {
                     room.came_in = false;
                     // A step back can take away a layer, style or block another person has used
                     // since.
@@ -165,9 +170,8 @@ impl Session {
                     put_back(&room.lost, &mut st.doc);
                     remember(&mut room.lost, room.replica.synced(), &st.doc);
                 }
-                if !Arc::ptr_eq(&st.doc, room.replica.synced()) {
-                    // An Undo brings back the name a constraint had.
-                    cadcraft_constraints::part_shared_names(&mut st.doc);
+                if part && cadcraft_constraints::part_shared_names(&mut st.doc, room.replica.synced(), room.before.take().as_deref()) {
+                    st.revision += 1;
                 }
                 room.replica.flush(&mut st.doc)?;
             }
@@ -196,16 +200,18 @@ impl Session {
             }
             st.revision += 1;
             self.doc_epoch += 1;
+            if !room.read_only {
+                room.before.get_or_insert(before);
+            }
             for r in [&mut self.running, &mut self.suspended].into_iter().flatten().filter(|r| r.doc_uid == room.doc) {
                 r.machine.others_wrote(&st.doc, &applied.written);
             }
             self.notify_doc_edited(room.doc);
         }
         if !busy
-            && !room.read_only
-            && applied.changed
+            && let Some(before) = room.before.take()
             && let Some(st) = self.docs.get_mut(i)
-            && cadcraft_constraints::part_shared_names(&mut st.doc)
+            && cadcraft_constraints::part_shared_names(&mut st.doc, room.replica.synced(), Some(&before))
         {
             st.revision += 1;
             room.replica.flush(&mut st.doc)?;

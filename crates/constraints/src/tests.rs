@@ -50,6 +50,22 @@ fn near(a: f64, b: f64) -> bool {
     (a - b).abs() < 1e-6
 }
 
+/// A file or another person can give a parameter no name, which a geometric constraint has none of
+/// either: that is no name to part.
+#[test]
+fn a_constraint_without_a_name_shares_none() {
+    let mut d = Drawing::new_metric();
+    d.take_lane(3 << cadcraft_doc::HANDLE_LANE_BITS);
+    let h = line(&mut d, (0.0, 0.0), (10.0, 0.0));
+    let mut c = con(ConstraintKind::Horizontal, &[w(h)]);
+    c.id = u32::try_from(d.first_number()).unwrap();
+    d.constraints.push(c);
+    d.parametric.parameters.push(cadcraft_doc::Parameter { name: String::new(), expr: "1".into(), description: String::new() });
+    let mut d = Arc::new(d);
+    let room = d.clone();
+    assert!(!part_shared_names(&mut d, &room, Some(&room)));
+}
+
 #[test]
 fn coincident_points_and_point_on_curve() {
     let mut d = Drawing::default();
