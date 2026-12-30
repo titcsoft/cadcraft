@@ -156,6 +156,9 @@ impl Interactive for TextEditM {
     fn others_wrote(&mut self, d: &cadcraft_doc::Drawing, objects: &std::collections::HashSet<Handle>) {
         super::take_written(self.edits.iter_mut().map(|(h, k)| (*h, k)), d, objects);
     }
+    fn holds_point(&self) -> bool {
+        false
+    }
     fn name(&self) -> &'static str {
         "TEXTEDIT"
     }

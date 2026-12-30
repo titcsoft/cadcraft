@@ -26,7 +26,7 @@ use cadcraft_doc::{Drawing, HANDLE_LANE_BITS};
 use crate::homes;
 
 /// The CRDT schema version. A room written with another number is not opened.
-pub const SCHEMA: u32 = 2;
+pub const SCHEMA: u32 = 3;
 
 pub(crate) const META: &str = "meta";
 pub(crate) const SCHEMA_KEY: &str = "schema";

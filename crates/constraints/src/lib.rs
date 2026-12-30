@@ -31,6 +31,7 @@ mod model;
 mod residual;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::Arc;
 
 use cadcraft_doc::{Constraint, ConstraintKind, Drawing, GeomRef, Handle};
 use cadcraft_geom::Vec2;
@@ -194,6 +195,39 @@ pub fn next_name(d: &Drawing, kind: ConstraintKind) -> String {
         .filter_map(|s| s.parse::<u32>().ok())
         .collect();
     (1..=MAX_NAME_SUFFIX).find(|i| !taken.contains(i)).map_or_else(|| format!("{prefix}_x"), |i| format!("{prefix}{i}"))
+}
+
+/// Two people can each add a `d1` at once, and a name stands for one value: the later of the two
+/// would then set the size of both. Gives another name to the dimensional constraints of this
+/// person's own ([`Drawing::own_number`]) whose name a user parameter or an earlier constraint has,
+/// also in the expressions this person wrote. The other person's drawing does the same for theirs.
+pub fn part_shared_names(d: &mut Arc<Drawing>) -> bool {
+    let first = |d: &Drawing| {
+        let parameters: HashSet<&str> = d.parametric.parameters.iter().map(|p| p.name.as_str()).collect();
+        let mut earliest: HashMap<&str, u32> = HashMap::new();
+        for c in d.constraints.iter().filter(|c| !c.name.is_empty()) {
+            earliest.entry(&c.name).and_modify(|id| *id = c.id.min(*id)).or_insert(c.id);
+        }
+        let taken = |c: &&Constraint| parameters.contains(c.name.as_str()) || earliest.get(c.name.as_str()).is_some_and(|id| *id < c.id);
+        d.constraints.iter().filter(|c| d.own_number(c.id.into())).find(taken).map(|c| (c.id, c.kind, c.name.clone()))
+    };
+    let mut parted = false;
+    while let Some((id, kind, old)) = first(d) {
+        let new = next_name(d, kind);
+        if name_in_use(d, &new) {
+            break;
+        }
+        parted = true;
+        let d = Arc::make_mut(d);
+        let own: HashSet<u32> = d.constraints.iter().map(|c| c.id).filter(|id| d.own_number((*id).into())).collect();
+        for c in d.constraints.iter_mut().filter(|c| own.contains(&c.id) && c.kind.is_dimensional()) {
+            if c.id == id {
+                c.name.clone_from(&new);
+            }
+            c.expr = expr::rename(&c.expr, &old, &new);
+        }
+    }
+    parted
 }
 
 /// Next free constraint id.

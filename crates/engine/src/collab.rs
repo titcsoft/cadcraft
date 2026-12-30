@@ -165,6 +165,10 @@ impl Session {
                     put_back(&room.lost, &mut st.doc);
                     remember(&mut room.lost, room.replica.synced(), &st.doc);
                 }
+                if !Arc::ptr_eq(&st.doc, room.replica.synced()) {
+                    // An Undo brings back the name a constraint had.
+                    cadcraft_constraints::part_shared_names(&mut st.doc);
+                }
                 room.replica.flush(&mut st.doc)?;
             }
         }
@@ -195,6 +199,16 @@ impl Session {
             for r in [&mut self.running, &mut self.suspended].into_iter().flatten().filter(|r| r.doc_uid == room.doc) {
                 r.machine.others_wrote(&st.doc, &applied.written);
             }
+            self.notify_doc_edited(room.doc);
+        }
+        if !busy
+            && !room.read_only
+            && applied.changed
+            && let Some(st) = self.docs.get_mut(i)
+            && cadcraft_constraints::part_shared_names(&mut st.doc)
+        {
+            st.revision += 1;
+            room.replica.flush(&mut st.doc)?;
         }
         if !busy && let Some(st) = self.docs.get_mut(i) {
             // The room keeps the drawing: closing it loses nothing the page has not been told of.

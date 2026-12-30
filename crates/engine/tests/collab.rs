@@ -431,6 +431,55 @@ fn two_constraints_added_at_once_both_stay() {
 }
 
 #[test]
+fn dimensional_constraints_added_at_once_keep_their_own_size() {
+    let mut room = Room::new(2);
+    room.0[0].run("line", json!({"points": [[20, 20], [20, 35]]}));
+    room.0[0].run("line", json!({"points": [[60, 20], [60, 35]]}));
+    room.settle();
+    let hex: Vec<String> = room.0[0].drawing().model.handles().iter().map(|h| h.hex()).collect();
+    // The values, sorted, once each name was seen to stand for one of them.
+    let sizes = |room: &Room| {
+        let rows = cadcraft_constraints::parameter_table(room.0[0].drawing());
+        let names: std::collections::HashSet<&str> = rows.iter().map(|r| r.name.as_str()).collect();
+        assert_eq!(names.len(), rows.len(), "{rows:?}");
+        let mut sizes: Vec<f64> = rows.iter().map(|r| r.value.expect("a value")).collect();
+        sizes.sort_by(f64::total_cmp);
+        sizes
+    };
+    room.0[0].run("dcaligned", json!({"h1": hex[1]}));
+    room.0[1].run("dcaligned", json!({"h1": hex[2]}));
+    room.0[1].run("dcaligned", json!({"h1": hex[3], "expr": "d1"}));
+    room.settle();
+    assert_eq!(sizes(&room), [10.0, 15.0, 15.0]);
+    for (i, left) in [(0, [15.0, 15.0]), (1, [10.0, 15.0])] {
+        room.0[i].undo();
+        room.settle();
+        assert_eq!(sizes(&room), left, "person {i} takes back their own");
+        room.0[i].session.redo().expect("redoes");
+        room.settle();
+        assert_eq!(sizes(&room), [10.0, 15.0, 15.0]);
+    }
+}
+
+#[test]
+fn parameters_and_parametric_settings_changed_at_once_all_stay() {
+    let mut room = Room::new(2);
+    room.0[0].run("parameters", json!({"name": "width", "expr": "4"}));
+    room.0[1].run("parameters", json!({"name": "height", "expr": "7"}));
+    room.0[0].run("setvar", json!({"name": "CONSTRAINTINFER", "value": 1}));
+    room.0[1].run("constraintsettings", json!({"barTransparency": 20}));
+    room.settle();
+    for p in &room.0 {
+        let parametric = &p.drawing().parametric;
+        let mut names: Vec<&str> = parametric.parameters.iter().map(|q| q.name.as_str()).collect();
+        names.sort_unstable();
+        assert_eq!(names, ["height", "width"]);
+        assert!(parametric.settings.infer);
+        assert_eq!(parametric.settings.bar_transparency, 20);
+    }
+}
+
+#[test]
 fn a_routine_that_changed_nothing_leaves_undo_and_redo_alone() {
     let mut room = Room::new(2);
     room.0[1].line(5.0, 5.0);
@@ -941,6 +990,26 @@ fn a_person_stays_on_their_layout_when_its_name_goes_to_another() {
         let cadcraft_doc::Space::Paper(name) = &p.session.state().unwrap().space else { panic!("on the Model tab") };
         assert_eq!(p.on(name), Some(size), "{name}");
     }
+}
+
+#[test]
+fn a_person_stays_on_the_layout_another_person_made_when_they_undo() {
+    let mut room = Room::new(2);
+    room.0[0].line(1.0, 1.0);
+    room.settle();
+    make_layout(&mut room.0[1], "Theirs", 1);
+    room.settle();
+    room.0[0].run("layout.set", json!({"name": "Theirs"}));
+    room.0[0].line(2.0, 2.0);
+    let shown = |room: &Room| room.0[0].session.state().expect("open").space.clone();
+    for _ in 0..2 {
+        room.0[0].undo();
+        assert_eq!(shown(&room), cadcraft_doc::Space::Paper("Theirs".into()));
+        room.settle();
+    }
+    room.0[1].run("layout.rename", json!({"from": "Theirs", "to": "Ours"}));
+    room.settle();
+    assert_eq!(shown(&room), cadcraft_doc::Space::Paper("Ours".into()));
 }
 
 /// Makes the block `Door` of the first object, which leaves an insert of it.
