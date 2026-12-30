@@ -313,6 +313,25 @@ pub(crate) fn own(home: String, default: &str) -> Option<Arc<str>> {
     (home != default).then(|| home.into())
 }
 
+/// Gives the layouts of `d` the tab identities they have in `shown`: an undo step reads a layout
+/// that someone else made on its own, and a view stays on it only when both know it for the same.
+pub(crate) fn same_tabs(shown: &Drawing, d: &mut Arc<Drawing>) {
+    if shown.layouts.len() == d.layouts.len()
+        && shown.layouts.iter().zip(d.layouts.iter()).all(|(a, b)| Arc::ptr_eq(&a.tab_identity, &b.tab_identity))
+    {
+        return;
+    }
+    let tabs: HashMap<_, _> = shown.layouts.iter().map(|l| (of_layout(l), &l.tab_identity)).collect();
+    if d.layouts.iter().all(|l| tabs.get(&of_layout(l)).is_none_or(|t| Arc::ptr_eq(t, &l.tab_identity))) {
+        return;
+    }
+    for l in Arc::make_mut(d).layouts.iter_mut() {
+        if let Some(&t) = tabs.get(&of_layout(l)) {
+            l.tab_identity = t.clone();
+        }
+    }
+}
+
 /// Whether `d` has the layouts and blocks of `before` under the names they had. Quick, as it runs
 /// before every command.
 fn no_other_names(before: &Drawing, d: &Drawing) -> bool {

@@ -193,6 +193,9 @@ impl Interactive for LengthenM {
     fn others_wrote(&mut self, d: &cadcraft_doc::Drawing, objects: &std::collections::HashSet<Handle>) {
         super::take_written(self.history.iter_mut().map(|(h, k)| (*h, k)), d, objects);
     }
+    fn holds_point(&self) -> bool {
+        matches!(self.phase, LPhase::DynEnd(..))
+    }
     fn name(&self) -> &'static str {
         "LENGTHEN"
     }

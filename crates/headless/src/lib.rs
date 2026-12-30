@@ -166,8 +166,8 @@ fn version_of(dwg: &[u8]) -> Option<Version> {
 fn lost_in_dwg(file: &[u8], d: &Drawing) -> Result<Vec<String>, Error> {
     let (written, left_out) = cadcraft_io::write_noted(d, DWG, &SaveOptions::default()).map_err(|e| Error::Write(e.to_string()))?;
     let mut lost: Vec<String> = left_out.iter().map(|(kind, count)| format!("{count} {kind}: a DWG is written without them")).collect();
-    lost.extend(cadcraft_io::dwg_notes(d));
     let version = version_of(&written).unwrap_or_default();
+    lost.extend(cadcraft_io::dwg_notes(d, version));
     if version < Version::R2007 {
         let spaces = std::iter::once(&d.model).chain(d.layouts.iter().map(|l| &l.entities)).chain(d.blocks.values().map(|b| &b.entities));
         let leaders = spaces.flat_map(|s| s.iter()).filter(|e| matches!(e.kind, EntityKind::MLeader(_))).count();

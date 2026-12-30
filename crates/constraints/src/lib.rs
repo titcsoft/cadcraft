@@ -31,6 +31,7 @@ mod model;
 mod residual;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::Arc;
 
 use cadcraft_doc::{Constraint, ConstraintKind, Drawing, GeomRef, Handle};
 use cadcraft_geom::Vec2;
@@ -104,24 +105,26 @@ pub struct SolveReport {
 
 // ---------------- parameters ----------------
 
-/// The expression environment: user parameters and dimensional constraint names.
+/// The expression environment: user parameters and dimensional constraint names. A user
+/// parameter keeps a shared name ([`part_shared_names`]), else the constraint listed first.
 pub fn env(d: &Drawing) -> Env {
     let mut e = Env::new();
     for p in &d.parametric.parameters {
         e.insert(&p.name, &p.expr);
     }
     for c in &d.constraints {
-        if c.kind.is_dimensional() && !c.name.is_empty() {
+        if c.kind.is_dimensional() && !c.name.is_empty() && !e.contains(&c.name) {
             e.insert(&c.name, &c.expr);
         }
     }
     e
 }
 
-/// The value of a dimensional constraint (degrees for angular).
+/// The value of a dimensional constraint (degrees for angular): of its own expression, also while
+/// something else has its name.
 pub fn constraint_value(env: &mut Env, c: &Constraint) -> Result<f64, SolveError> {
     let label = if c.name.is_empty() { format!("#{}", c.id) } else { c.name.clone() };
-    let r = if c.name.is_empty() || !env.contains(&c.name) { env.eval(&c.expr) } else { env.value(&c.name) };
+    let r = if env.holds(&c.name, &c.expr) { env.value(&c.name) } else { env.eval(&c.expr) };
     r.map_err(|err| SolveError::Expr { name: label, err })
 }
 
@@ -194,6 +197,83 @@ pub fn next_name(d: &Drawing, kind: ConstraintKind) -> String {
         .filter_map(|s| s.parse::<u32>().ok())
         .collect();
     (1..=MAX_NAME_SUFFIX).find(|i| !taken.contains(i)).map_or_else(|| format!("{prefix}_x"), |i| format!("{prefix}{i}"))
+}
+
+/// Two people can each add a `d1` at once, and expressions that name it can mean only one of them.
+/// Gives another name to the dimensional constraints of this person's own ([`Drawing::own_number`])
+/// whose name a user parameter or an earlier constraint has, and to the expressions that meant them:
+/// - those written here since `room`, the drawing as everyone has it;
+/// - those that are as they were in `before`, the drawing before the others' change came in, when
+///   the name was still this constraint's there.
+///
+/// The other person's drawing does the same for theirs.
+pub fn part_shared_names(d: &mut Arc<Drawing>, room: &Drawing, before: Option<&Drawing>) -> bool {
+    let first = |d: &Drawing| {
+        let parameters: HashSet<&str> = d.parametric.parameters.iter().map(|p| p.name.as_str()).collect();
+        let mut earliest: HashMap<&str, u32> = HashMap::new();
+        for c in d.constraints.iter().filter(|c| !c.name.is_empty()) {
+            earliest.entry(&c.name).and_modify(|id| *id = c.id.min(*id)).or_insert(c.id);
+        }
+        let taken = |c: &&Constraint| parameters.contains(c.name.as_str()) || earliest.get(c.name.as_str()).is_some_and(|id| *id < c.id);
+        let own = |c: &&Constraint| c.kind.is_dimensional() && !c.name.is_empty() && d.own_number(c.id.into());
+        d.constraints.iter().filter(own).find(taken).map(|c| (c.id, c.kind, c.name.clone()))
+    };
+    let Some(mut next) = first(d) else { return false };
+    let written: HashSet<Holder> = differing(d, room);
+    let unchanged: Option<(&Drawing, HashSet<Holder>)> = before.map(|b| (b, differing(d, b)));
+    let mut parted = false;
+    loop {
+        let (id, kind, old) = next;
+        let new = next_name(d, kind);
+        if name_in_use(d, &new) {
+            break;
+        }
+        parted = true;
+        let was_its = unchanged.as_ref().filter(|(b, _)| {
+            !b.parametric.parameters.iter().any(|p| p.name == old) && b.constraints.iter().filter(|c| c.name == old).map(|c| c.id).min() == Some(id)
+        });
+        let meant = |h: &Holder| written.contains(h) || was_its.is_some_and(|(_, changed)| !changed.contains(h));
+        let d = Arc::make_mut(d);
+        for c in d.constraints.iter_mut().filter(|c| c.kind.is_dimensional()) {
+            if c.id == id {
+                c.name.clone_from(&new);
+            }
+            if meant(&Holder::Constraint(c.id)) {
+                c.expr = expr::rename(&c.expr, &old, &new);
+            }
+        }
+        for p in &mut d.parametric.parameters {
+            if meant(&Holder::Parameter(p.name.clone())) {
+                p.expr = expr::rename(&p.expr, &old, &new);
+            }
+        }
+        match first(d) {
+            Some(more) => next = more,
+            None => break,
+        }
+    }
+    parted
+}
+
+/// What an expression belongs to.
+#[derive(PartialEq, Eq, Hash)]
+enum Holder {
+    Constraint(u32),
+    Parameter(String),
+}
+
+/// What has another expression in `d` than in `other`, or is not there.
+fn differing(d: &Drawing, other: &Drawing) -> HashSet<Holder> {
+    let constraints: HashMap<u32, &str> = other.constraints.iter().map(|c| (c.id, c.expr.as_str())).collect();
+    let parameters: HashMap<&str, &str> = other.parametric.parameters.iter().map(|p| (p.name.as_str(), p.expr.as_str())).collect();
+    let constraints = d.constraints.iter().filter(|c| constraints.get(&c.id) != Some(&c.expr.as_str())).map(|c| Holder::Constraint(c.id));
+    let parameters = d
+        .parametric
+        .parameters
+        .iter()
+        .filter(|p| parameters.get(p.name.as_str()) != Some(&p.expr.as_str()))
+        .map(|p| Holder::Parameter(p.name.clone()));
+    constraints.chain(parameters).collect()
 }
 
 /// Next free constraint id.

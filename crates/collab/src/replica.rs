@@ -414,6 +414,7 @@ impl Replica {
         } else {
             self.patch_step(Arc::make_mut(d), &patch, &placed);
         }
+        homes::same_tabs(&was, d);
         // Steps can share one drawing, with each other and with `d`; keep them shared.
         let mut done: HashMap<*const Drawing, Arc<Drawing>> = HashMap::from([(Arc::as_ptr(&was), d.clone())]);
         let mut held = vec![was];
@@ -426,6 +427,7 @@ impl Replica {
             // Keeps the address from being used again while `done` knows it.
             held.push(h.clone());
             self.patch_step(Arc::make_mut(h), &patch, &placed);
+            homes::same_tabs(d, h);
             done.insert(at, h.clone());
         }
         applied.removed = patch.objects.iter().filter(|o| !o.again && o.entity.is_none()).map(|o| o.handle).collect();

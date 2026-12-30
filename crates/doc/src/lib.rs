@@ -34,7 +34,7 @@ pub use constraint::*;
 pub use entity::*;
 pub use extents::{
     BlockBoundsCache, MAX_BLOCK_DEPTH, STROKE_ADV_MAX, STROKE_ADV_MIN, ViewportBounds, entity_bounds, entity_bounds_cached, extent_bounds,
-    extent_bounds_cached, has_ole_picture, ole_data, ole_frame, ole_frame_accepts, ole_frame_transform, ole_key, point_on_defpoints,
+    extent_bounds_cached, frame_bounds, has_ole_picture, ole_data, ole_frame, ole_frame_accepts, ole_frame_transform, ole_key, point_on_defpoints,
 };
 pub use format::Format;
 pub use gdt::*;
@@ -47,7 +47,7 @@ pub use ole::{
 pub use plotstyle::*;
 pub use plotter::*;
 pub use raster::{OleKey, Raster, Rasters, RastersRef};
-pub use refedit::{RefEdit, WorkItem, XrefSource};
+pub use refedit::{Originals, RefEdit, WorkItem, XrefSource};
 pub use store::EntityStore;
 pub use tables::*;
 pub use xclip::{ClipBoundary, MAX_CLIP_VERTICES};
@@ -671,6 +671,10 @@ impl Drawing {
 
     /// Bounds of the entities in a space that count in its extents ([`Drawing::in_extents`]); a
     /// layout's own viewport (id 1) is not one of them.
+    ///
+    /// An entity whose box is not finite (coordinates near `f64::MAX`, where a centre plus a radius
+    /// overflows) is left out: it can't be framed, and one such box would make the whole drawing's
+    /// extents infinite, so ZOOM Extents would refuse to move (#166).
     pub fn extents(&self, space: &Space) -> cadcraft_geom::Bounds2 {
         let mut b = cadcraft_geom::Bounds2::EMPTY;
         // One block-bounds cache for the whole space: every reference to a block reuses its
@@ -679,7 +683,10 @@ impl Drawing {
         if let Some(store) = self.space(space) {
             for e in store.iter() {
                 if self.in_extents(e) && !Self::is_sheet_viewport(space, e) {
-                    b = b.union(&extent_bounds_cached(self, e, &mut cache));
+                    let eb = extent_bounds_cached(self, e, &mut cache);
+                    if eb.min.is_finite() && eb.max.is_finite() {
+                        b = b.union(&eb);
+                    }
                 }
             }
         }
@@ -696,6 +703,10 @@ impl Drawing {
     /// two blocks. The starts of two lanes are at least 1024 apart.
     pub fn first_number(&self) -> u64 {
         (self.lane() << 10) + 1
+    }
+    /// Whether `n` is a number this person gave out in a shared drawing ([`Drawing::first_number`]).
+    pub fn own_number(&self, n: u64) -> bool {
+        self.lane() != 0 && n >> 10 == self.lane()
     }
 
     /// Next unused anonymous block name with the given prefix (e.g. `*D`).

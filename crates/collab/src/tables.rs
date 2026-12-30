@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use cadcraft_doc::{Block, Drawing, HVal, Handle, Layout};
+use cadcraft_doc::{Block, Drawing, HVal, Handle, Layout, ParametricSettings};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
@@ -83,10 +83,15 @@ fn read<T: DeserializeOwned>(table: &str, key: &str, text: &str) -> Option<T> {
 
 /// Rows keyed by name in lower case (names are case-insensitive); a repeated name gets a number.
 fn named<'a, T: 'a>(items: impl Iterator<Item = &'a T>, name: impl Fn(&T) -> String, json: impl Fn(&T) -> String) -> Rows {
+    keyed(items, |x| name(x).to_lowercase(), json)
+}
+
+/// Rows keyed by `key`; a repeated one gets a number.
+fn keyed<'a, T: 'a>(items: impl Iterator<Item = &'a T>, key: impl Fn(&T) -> String, json: impl Fn(&T) -> String) -> Rows {
     let mut seen = HashMap::<String, usize>::new();
     items
         .map(|x| {
-            let key = name(x).to_lowercase();
+            let key = key(x);
             let n = seen.entry(key.clone()).or_default();
             *n += 1;
             (if *n == 1 { key } else { format!("{key}\u{1}{n}") }, json(x))
@@ -162,6 +167,7 @@ fn set_layouts(d: &mut Drawing, rows: &Rows) {
             if let Some(o) = old.remove(home) {
                 l.entities = o.entities;
                 l.ucs_previous = o.ucs_previous;
+                l.tab_identity = o.tab_identity;
             }
             l.entities.set_home(homes::own(home.clone(), &homes::by_layout_name(&l.name)));
             Some(l)
@@ -193,9 +199,43 @@ fn set_blocks(d: &mut Drawing, rows: &Rows) {
         .collect();
 }
 
+/// The row of each parametric setting has this before the setting's name.
+const PARAMETRIC: &str = "parametric.";
+
+/// The settings that are not at their default. A row for each default would be new to the room at a
+/// person's first change of any setting, and would take back what another person set at once.
+fn parametric_settings(d: &Drawing) -> Rows {
+    let json = |s: &ParametricSettings| serde_json::to_value(s).ok();
+    let (Some(serde_json::Value::Object(settings)), Some(default)) = (json(&d.parametric.settings), json(&ParametricSettings::default())) else {
+        return Vec::new();
+    };
+    let own = settings.into_iter().filter(|(name, v)| default.get(name) != Some(v));
+    own.map(|(name, v)| (format!("{PARAMETRIC}{name}"), v.to_string())).collect()
+}
+
+fn set_parametric_settings(d: &mut Drawing, rows: &Rows) {
+    d.parametric.settings = ParametricSettings::default();
+    let Ok(serde_json::Value::Object(mut settings)) = serde_json::to_value(&d.parametric.settings) else { return };
+    for (key, v) in rows {
+        let Some(name) = key.strip_prefix(PARAMETRIC) else { continue };
+        let Some(v) = read("rest", key, v) else { continue };
+        let was = settings.insert(name.to_string(), v);
+        match serde_json::from_value(serde_json::Value::Object(settings.clone())) {
+            Ok(read) => d.parametric.settings = read,
+            Err(e) => {
+                log::warn!("co-editing passes over rest {key}: {e}");
+                match was {
+                    Some(was) => settings.insert(name.to_string(), was),
+                    None => settings.remove(name),
+                };
+            }
+        }
+    }
+}
+
 /// Settings the drawing has one of.
 fn rest(d: &Drawing) -> Rows {
-    let mut rows = vec![("parametric".to_string(), json(&d.parametric))];
+    let mut rows = parametric_settings(d);
     if let Some(p) = &d.model_page {
         rows.push(("model_page".into(), json(p)));
     }
@@ -207,7 +247,7 @@ fn rest(d: &Drawing) -> Rows {
 
 fn set_rest(d: &mut Drawing, rows: &Rows) {
     let of = |key: &str| rows.iter().find(|(k, _)| k == key).map(|(_, v)| v.as_str());
-    d.parametric = of("parametric").and_then(|v| read("rest", "parametric", v)).unwrap_or_default();
+    set_parametric_settings(d, rows);
     d.model_page = of("model_page").and_then(|v| read("rest", "model_page", v));
     d.model_layout_flags = of("model_layout_flags").and_then(|v| read("rest", "model_layout_flags", v));
 }
@@ -238,6 +278,12 @@ pub(crate) const TABLES: &[Table] = &[
     list!(groups, |x| x.name.clone()),
     list!(constraints, |x| x.id.to_string()),
     Table {
+        name: "parameters",
+        same: |a, b| a.parametric.parameters == b.parametric.parameters,
+        rows: |d| keyed(d.parametric.parameters.iter(), |x| x.name.clone(), json),
+        set: |d, rows| d.parametric.parameters = rows.iter().filter_map(|(k, v)| read("parameters", k, v)).collect(),
+    },
+    Table {
         name: "layouts",
         same: same_layouts,
         rows: |d| d.layouts.iter().map(|l| (homes::of_layout(l).into_owned(), json(l))).collect(),
@@ -246,7 +292,7 @@ pub(crate) const TABLES: &[Table] = &[
     Table { name: "blocks", same: same_blocks, rows: block_rows, set: set_blocks },
     Table {
         name: "rest",
-        same: |a, b| a.parametric == b.parametric && a.model_page == b.model_page && a.model_layout_flags == b.model_layout_flags,
+        same: |a, b| a.parametric.settings == b.parametric.settings && a.model_page == b.model_page && a.model_layout_flags == b.model_layout_flags,
         rows: rest,
         set: set_rest,
     },

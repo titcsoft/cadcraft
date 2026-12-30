@@ -298,6 +298,10 @@ impl Env {
     pub fn contains(&self, name: &str) -> bool {
         self.exprs.contains_key(name)
     }
+    /// Whether `name` stands for `expr` here.
+    pub fn holds(&self, name: &str, expr: &str) -> bool {
+        self.exprs.get(name).is_some_and(|e| e == expr)
+    }
     /// Value of a named parameter.
     pub fn value(&mut self, name: &str) -> Result<f64, ExprError> {
         let mut stack = Vec::new();
